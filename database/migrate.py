@@ -162,6 +162,265 @@ def run_mysql(database, sql=None, file=None):
                 )
 
 
+def check_unit_conversion_preflight(database):
+    """Reject unsafe data or partial migration 005 state before DDL."""
+    sql = """
+        SELECT
+            (SELECT COUNT(*)
+             FROM unit_conversions uc
+             LEFT JOIN units uf ON uf.id = uc.from_unit_id
+             LEFT JOIN units ut ON ut.id = uc.to_unit_id
+             WHERE uf.id IS NULL
+                OR ut.id IS NULL
+                OR uf.unit_type <> ut.unit_type
+            ) AS invalid_rows,
+            (SELECT COUNT(*)
+             FROM INFORMATION_SCHEMA.COLUMNS
+             WHERE TABLE_SCHEMA = DATABASE()
+               AND TABLE_NAME = 'unit_conversions'
+               AND COLUMN_NAME IN ('from_unit_type', 'to_unit_type')
+            ) AS dimension_columns,
+            (SELECT COUNT(*)
+             FROM INFORMATION_SCHEMA.STATISTICS
+             WHERE TABLE_SCHEMA = DATABASE()
+               AND TABLE_NAME = 'units'
+               AND INDEX_NAME = 'uq_units_id_type'
+            ) AS composite_index_parts,
+            (SELECT COUNT(*)
+             FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS
+             WHERE CONSTRAINT_SCHEMA = DATABASE()
+               AND TABLE_NAME = 'unit_conversions'
+               AND CONSTRAINT_NAME = 'chk_unit_conversion_types_match'
+            ) AS check_constraints,
+            (SELECT COUNT(*)
+             FROM (
+                 SELECT k.CONSTRAINT_NAME
+                 FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE AS k
+                 JOIN INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS AS r
+                   ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA
+                  AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME
+                  AND r.TABLE_NAME = k.TABLE_NAME
+                 WHERE k.CONSTRAINT_SCHEMA = DATABASE()
+                   AND k.TABLE_NAME = 'unit_conversions'
+                   AND k.REFERENCED_TABLE_NAME = 'units'
+                   AND r.DELETE_RULE = 'RESTRICT'
+                   AND r.UPDATE_RULE = 'CASCADE'
+                 GROUP BY k.CONSTRAINT_NAME
+                 HAVING (
+                     k.CONSTRAINT_NAME = 'fk_unit_conversions_from'
+                     AND COUNT(*) = 1
+                     AND SUM(CASE
+                         WHEN k.COLUMN_NAME = 'from_unit_id'
+                          AND k.ORDINAL_POSITION = 1
+                          AND k.REFERENCED_COLUMN_NAME = 'id'
+                         THEN 1 ELSE 0 END) = 1
+                 ) OR (
+                     k.CONSTRAINT_NAME = 'fk_unit_conversions_to'
+                     AND COUNT(*) = 1
+                     AND SUM(CASE
+                         WHEN k.COLUMN_NAME = 'to_unit_id'
+                          AND k.ORDINAL_POSITION = 1
+                          AND k.REFERENCED_COLUMN_NAME = 'id'
+                         THEN 1 ELSE 0 END) = 1
+                 )
+             ) AS expected_legacy_foreign_keys
+            ) AS valid_legacy_foreign_keys
+    """
+    result = run_mysql(database, sql)
+
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Migration 005 preflight inspection failed: "
+            + result.stderr.strip()
+        )
+
+    values = result.stdout.strip().split("\t")
+    if len(values) != 5:
+        raise RuntimeError(
+            "Migration 005 preflight returned an unexpected result."
+        )
+
+    (
+        invalid_rows,
+        dimension_columns,
+        composite_index_parts,
+        check_constraints,
+        valid_legacy_foreign_keys,
+    ) = map(int, values)
+
+    if invalid_rows:
+        raise RuntimeError(
+            f"Migration 005 preflight found {invalid_rows} invalid "
+            "unit conversion row(s). No migration was started."
+        )
+
+    if (
+        dimension_columns
+        or composite_index_parts
+        or check_constraints
+        or valid_legacy_foreign_keys != 2
+    ):
+        raise RuntimeError(
+            "Migration 005 schema objects already exist or the legacy foreign-key "
+            "state is unexpected. Expected both legacy single-column foreign keys "
+            "and no migration-005 schema objects. Inspect the database before retrying."
+        )
+
+def validate_unit_conversion_migration(database):
+    """Verify migration 005's required schema and data integrity."""
+    sql = """
+        SELECT
+            (
+                SELECT COUNT(*)
+                FROM (
+                    SELECT INDEX_NAME
+                    FROM INFORMATION_SCHEMA.STATISTICS
+                    WHERE TABLE_SCHEMA = DATABASE()
+                      AND TABLE_NAME = 'units'
+                      AND INDEX_NAME = 'uq_units_id_type'
+                      AND NON_UNIQUE = 0
+                    GROUP BY INDEX_NAME
+                    HAVING COUNT(*) = 2
+                       AND SUM(CASE WHEN SEQ_IN_INDEX = 1
+                                    AND COLUMN_NAME = 'id'
+                                    THEN 1 ELSE 0 END) = 1
+                       AND SUM(CASE WHEN SEQ_IN_INDEX = 2
+                                    AND COLUMN_NAME = 'unit_type'
+                                    THEN 1 ELSE 0 END) = 1
+                ) AS exact_index
+            ) AS valid_index,
+            (
+                SELECT COUNT(*)
+                FROM INFORMATION_SCHEMA.COLUMNS
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND TABLE_NAME = 'unit_conversions'
+                  AND COLUMN_NAME IN ('from_unit_type', 'to_unit_type')
+                  AND IS_NULLABLE = 'NO'
+                  AND DATA_TYPE = 'varchar'
+                  AND CHARACTER_MAXIMUM_LENGTH = 30
+            ) AS valid_dimension_columns,
+            (
+                SELECT COUNT(*)
+                FROM (
+                    SELECT k.CONSTRAINT_NAME
+                    FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE k
+                    JOIN INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS r
+                      ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA
+                     AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME
+                     AND r.TABLE_NAME = k.TABLE_NAME
+                    WHERE k.CONSTRAINT_SCHEMA = DATABASE()
+                      AND k.TABLE_NAME = 'unit_conversions'
+                      AND k.REFERENCED_TABLE_NAME = 'units'
+                      AND r.UPDATE_RULE = 'RESTRICT'
+                      AND r.DELETE_RULE = 'RESTRICT'
+                    GROUP BY k.CONSTRAINT_NAME
+                    HAVING
+                        (
+                            k.CONSTRAINT_NAME = 'fk_unit_conversions_from_dimension'
+                            AND COUNT(*) = 2
+                            AND SUM(CASE WHEN k.ORDINAL_POSITION = 1
+                                          AND k.COLUMN_NAME = 'from_unit_id'
+                                          AND k.REFERENCED_COLUMN_NAME = 'id'
+                                         THEN 1 ELSE 0 END) = 1
+                            AND SUM(CASE WHEN k.ORDINAL_POSITION = 2
+                                          AND k.COLUMN_NAME = 'from_unit_type'
+                                          AND k.REFERENCED_COLUMN_NAME = 'unit_type'
+                                         THEN 1 ELSE 0 END) = 1
+                        )
+                        OR
+                        (
+                            k.CONSTRAINT_NAME = 'fk_unit_conversions_to_dimension'
+                            AND COUNT(*) = 2
+                            AND SUM(CASE WHEN k.ORDINAL_POSITION = 1
+                                          AND k.COLUMN_NAME = 'to_unit_id'
+                                          AND k.REFERENCED_COLUMN_NAME = 'id'
+                                         THEN 1 ELSE 0 END) = 1
+                            AND SUM(CASE WHEN k.ORDINAL_POSITION = 2
+                                          AND k.COLUMN_NAME = 'to_unit_type'
+                                          AND k.REFERENCED_COLUMN_NAME = 'unit_type'
+                                         THEN 1 ELSE 0 END) = 1
+                        )
+                ) AS exact_foreign_keys
+            ) AS valid_foreign_keys,
+            (
+                SELECT COUNT(*)
+                FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS
+                WHERE CONSTRAINT_SCHEMA = DATABASE()
+                  AND TABLE_NAME = 'unit_conversions'
+                  AND CONSTRAINT_NAME = 'chk_unit_conversion_types_match'
+                  AND CONSTRAINT_TYPE = 'CHECK'
+            ) AS check_constraint_exists,
+            (
+                SELECT COUNT(*)
+                FROM INFORMATION_SCHEMA.CHECK_CONSTRAINTS
+                WHERE CONSTRAINT_SCHEMA = DATABASE()
+                  AND CONSTRAINT_NAME = 'chk_unit_conversion_types_match'
+                  AND LOWER(
+                      REPLACE(
+                          REPLACE(
+                              REPLACE(CHECK_CLAUSE, '`', ''),
+                              ' ', ''
+                          ),
+                          '(', ''
+                      )
+                  ) LIKE '%from_unit_type=to_unit_type%'
+            ) AS valid_check_expression,
+            (
+                SELECT COUNT(*)
+                FROM unit_conversions uc
+                LEFT JOIN units uf ON uf.id = uc.from_unit_id
+                LEFT JOIN units ut ON ut.id = uc.to_unit_id
+                WHERE uf.id IS NULL
+                   OR ut.id IS NULL
+                   OR uc.from_unit_type IS NULL
+                   OR uc.to_unit_type IS NULL
+                   OR uc.from_unit_type <> uf.unit_type
+                   OR uc.to_unit_type <> ut.unit_type
+                   OR uc.from_unit_type <> uc.to_unit_type
+            ) AS invalid_rows
+    """
+
+    result = run_mysql(database, sql)
+
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Migration 005 post-migration validation failed: "
+            + result.stderr.strip()
+        )
+
+    values = result.stdout.strip().split("\t")
+    if len(values) != 6:
+        raise RuntimeError(
+            "Migration 005 validation returned an unexpected result."
+        )
+
+    (
+        valid_index,
+        valid_dimension_columns,
+        valid_foreign_keys,
+        check_constraint_exists,
+        valid_check_expression,
+        invalid_rows,
+    ) = map(int, values)
+
+    if (
+        valid_index != 1
+        or valid_dimension_columns != 2
+        or valid_foreign_keys != 2
+        or check_constraint_exists != 1
+        or valid_check_expression != 1
+    ):
+        raise RuntimeError(
+            "Migration 005 schema validation failed. "
+            "Inspect the test database; migration history was not updated."
+        )
+
+    if invalid_rows:
+        raise RuntimeError(
+            f"Migration 005 validation found {invalid_rows} invalid "
+            "unit conversion row(s). Migration history was not updated."
+        )
+
 def main():
     parser = argparse.ArgumentParser(
         description="Apply migrations to an isolated test database."
@@ -491,6 +750,9 @@ def main():
             print(f"SKIP: {version} already recorded")
             continue
 
+        if version == "005_unit_conversion_dimension_integrity.sql":
+            check_unit_conversion_preflight(database)
+
         print(f"Applying: {version}")
         result = run_mysql(database, file=migration)
 
@@ -500,6 +762,9 @@ def main():
                 f"{version} failed. MySQL may retain partial DDL. "
                 "Inspect the test database before retrying."
             )
+
+        if version == "005_unit_conversion_dimension_integrity.sql":
+            validate_unit_conversion_migration(database)
 
         # Record success only after the complete SQL file succeeds.
         result = run_mysql(

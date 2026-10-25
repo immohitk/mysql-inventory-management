@@ -21,16 +21,18 @@ SET
     uc.to_unit_type = ut.unit_type;
 
 -- Enforce populated dimensions and matching unit types.
+-- MySQL rejects dropping and recreating a foreign key under the same name
+-- within a single ALTER TABLE statement, so replacement constraints use new names.
 ALTER TABLE unit_conversions
     MODIFY COLUMN from_unit_type VARCHAR(30) NOT NULL,
     MODIFY COLUMN to_unit_type VARCHAR(30) NOT NULL,
     DROP FOREIGN KEY fk_unit_conversions_from,
     DROP FOREIGN KEY fk_unit_conversions_to,
-    ADD CONSTRAINT fk_unit_conversions_from
+    ADD CONSTRAINT fk_unit_conversions_from_dimension
         FOREIGN KEY (from_unit_id, from_unit_type)
         REFERENCES units (id, unit_type)
         ON UPDATE RESTRICT ON DELETE RESTRICT,
-    ADD CONSTRAINT fk_unit_conversions_to
+    ADD CONSTRAINT fk_unit_conversions_to_dimension
         FOREIGN KEY (to_unit_id, to_unit_type)
         REFERENCES units (id, unit_type)
         ON UPDATE RESTRICT ON DELETE RESTRICT,

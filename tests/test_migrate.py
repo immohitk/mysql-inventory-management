@@ -441,8 +441,10 @@ class TestMigrationRunner(unittest.TestCase):
             MagicMock(returncode=0, stdout="", stderr=""),  # Apply 004
             MagicMock(returncode=0, stdout="", stderr=""),  # Record 004
             MagicMock(returncode=0, stdout="0", stderr=""),  # 005 not recorded
-            MagicMock(returncode=0, stdout="", stderr=""),   # Apply 005
-            MagicMock(returncode=0, stdout="", stderr=""),   # Record 005
+            MagicMock(returncode=0, stdout="0\t0\t0\t0\t2", stderr=""),  # 005 preflight: both expected legacy FKs
+            MagicMock(returncode=0, stdout="", stderr=""),  # Apply 005
+            MagicMock(returncode=0, stdout="1\t2\t2\t1\t1\t0", stderr=""),  # 005 validation
+            MagicMock(returncode=0, stdout="", stderr=""),  # Record 005
         ]
 
         with patch(
@@ -964,6 +966,85 @@ class TestRunMysqlDatabaseGuard(unittest.TestCase):
 
         temporary_file.assert_not_called()
         subprocess_run.assert_not_called()
+
+    def test_preflight_rejects_invalid_conversion_rows(self):
+        with patch(
+            "database.migrate.run_mysql",
+            return_value=MagicMock(
+                returncode=0,
+                stdout="1\t0\t0\t0\t2",
+                stderr="",
+            ),
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError, "found 1 invalid"
+            ):
+                migrate.check_unit_conversion_preflight(
+                    "inventory_migration_test"
+                )
+
+    def test_preflight_rejects_existing_dimension_columns(self):
+        with patch(
+            "database.migrate.run_mysql",
+            return_value=MagicMock(
+                returncode=0,
+                stdout="0\t1\t0\t0\t2",
+                stderr="",
+            ),
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError, "schema objects already exist"
+            ):
+                migrate.check_unit_conversion_preflight(
+                    "inventory_migration_test"
+                )
+
+    def test_preflight_accepts_both_expected_legacy_foreign_keys(self):
+        with patch(
+            "database.migrate.run_mysql",
+            return_value=MagicMock(
+                returncode=0,
+                stdout="0\t0\t0\t0\t2",
+                stderr="",
+            ),
+        ):
+            migrate.check_unit_conversion_preflight(
+                "inventory_migration_test"
+            )
+
+    def test_preflight_rejects_missing_or_unexpected_legacy_foreign_keys(self):
+        for legacy_foreign_key_count in (0, 1, 3):
+            with self.subTest(count=legacy_foreign_key_count):
+                with patch(
+                    "database.migrate.run_mysql",
+                    return_value=MagicMock(
+                        returncode=0,
+                        stdout=f"0\t0\t0\t0\t{legacy_foreign_key_count}",
+                        stderr="",
+                    ),
+                ):
+                    with self.assertRaisesRegex(
+                        RuntimeError, "legacy foreign-key state is unexpected"
+                    ):
+                        migrate.check_unit_conversion_preflight(
+                            "inventory_migration_test"
+                        )
+
+    def test_postflight_rejects_invalid_schema(self):
+        with patch(
+            "database.migrate.run_mysql",
+            return_value=MagicMock(
+                returncode=0,
+                stdout="0\t2\t2\t1\t1\t0",
+                stderr="",
+            ),
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError, "schema validation failed"
+            ):
+                migrate.validate_unit_conversion_migration(
+                    "inventory_migration_test"
+                )
 
 
 if __name__ == "__main__":

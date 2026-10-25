@@ -168,6 +168,12 @@ class TestUnitService(unittest.TestCase):
             "TO_UNIT_TYPE, CONVERSION_FACTOR) VALUES",
             normalized_sql,
         )
+        insert_params = self.db.execute.call_args_list[1].args[1]
+        self.assertEqual(len(insert_params), 5)
+        self.assertEqual(
+            insert_params,
+            (1, "MASS", 2, "MASS", Decimal("1000")),
+        )
 
 
 if __name__ == "__main__":
