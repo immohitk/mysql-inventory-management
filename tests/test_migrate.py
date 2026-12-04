@@ -445,6 +445,9 @@ class TestMigrationRunner(unittest.TestCase):
             MagicMock(returncode=0, stdout="", stderr=""),  # Apply 005
             MagicMock(returncode=0, stdout="1\t2\t2\t1\t1\t0", stderr=""),  # 005 validation
             MagicMock(returncode=0, stdout="", stderr=""),  # Record 005
+            MagicMock(returncode=0, stdout="0", stderr=""),  # 006 not recorded
+            MagicMock(returncode=0, stdout="", stderr=""),   # Apply 006
+            MagicMock(returncode=0, stdout="", stderr=""),   # Record 006
         ]
 
         with patch(
@@ -466,6 +469,7 @@ class TestMigrationRunner(unittest.TestCase):
                 "003_create_legacy_product_mapping.sql",
                 "004_supplier_offer_evidence.sql",
                 "005_unit_conversion_dimension_integrity.sql",
+                "006_create_product_brand_variant_catalogue.sql",
             ],
         )
 
