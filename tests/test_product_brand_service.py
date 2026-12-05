@@ -116,18 +116,21 @@ class TestProductBrandService(unittest.TestCase):
         )
         cursor.close.assert_called_once()
 
-    def test_list_products_for_brand(self):
-        cursor = self.db.execute.return_value
-        cursor.fetchall.return_value = [(2, 1, "RICE-01", "Basmati Rice", None)]
+        def test_list_products_for_brand(self):
+            cursor = self.db.execute.return_value
+            cursor.fetchall.return_value = [
+                (2, 1, "RICE-01", "Basmati Rice", None)
+            ]
 
-        result = self.service.list_products_for_brand(5)
+            result = self.service.list_products_for_brand(5)
 
-        self.assertEqual(result[0][0], 2)
-        self.assertEqual(
-            self.db.execute.call_args.args[1],
-            (5,),
-        )
-        cursor.close.assert_called_once()
+            self.assertEqual(result[0][0], 2)
+
+            query, params = self.db.execute.call_args.args
+
+            self.assertIn("WHERE pb.brand_id = %s", query)
+            self.assertEqual(params, (5,))
+            cursor.close.assert_called_once()
 
 
 if __name__ == "__main__":
