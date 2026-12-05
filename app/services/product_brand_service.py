@@ -152,3 +152,12 @@ class ProductBrandService:
             return cursor.fetchall()
         finally:
             cursor.close()
+
+    def test_list_products_for_brand_filters_by_brand(db):
+        service = ProductBrandService(db)
+
+        service.list_products_for_brand(17)
+
+        query, params = db.execute.call_args.args
+        assert "WHERE pb.brand_id = %s" in query
+        assert params == (17,)

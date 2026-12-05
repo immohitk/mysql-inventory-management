@@ -13,6 +13,8 @@ REQUIRED_MIGRATIONS = {
     "002_create_package_and_supplier_tables.sql",
     "003_create_legacy_product_mapping.sql",
     "004_supplier_offer_evidence.sql",
+    "005_unit_conversion_dimension_integrity.sql",
+    "006_create_product_brand_variant_catalogue.sql",
 }
 
 
@@ -70,6 +72,31 @@ REQUIRED_SCHEMA = {
     },
     "schema_migrations": {
         "version",
+    },
+        "brands": {
+        "id",
+        "name",
+        "is_active",
+        "created_at",
+        "updated_at",
+    },
+    "product_brands": {
+        "product_id",
+        "brand_id",
+        "created_at",
+    },
+    "product_variants": {
+        "id",
+        "product_id",
+        "brand_id",
+        "name",
+        "sku",
+        "barcode",
+        "content_quantity",
+        "content_unit_id",
+        "is_active",
+        "created_at",
+        "updated_at",
     },
 }
 
