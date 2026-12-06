@@ -15,6 +15,7 @@ REQUIRED_MIGRATIONS = {
     "004_supplier_offer_evidence.sql",
     "005_unit_conversion_dimension_integrity.sql",
     "006_create_product_brand_variant_catalogue.sql",
+    "007_nested_package_specifications.sql",
 }
 
 
@@ -55,6 +56,15 @@ REQUIRED_SCHEMA = {
         "package_form_id",
         "name",
     },
+    "package_contents": {
+        "id",
+        "package_specification_id",
+        "parent_content_id",
+        "quantity",
+        "unit_id",
+        "package_form_id",
+        "nested_package_specification_id",
+    },
     "supplier_offers": {
         "id",
         "supplier_id",
@@ -73,7 +83,7 @@ REQUIRED_SCHEMA = {
     "schema_migrations": {
         "version",
     },
-        "brands": {
+    "brands": {
         "id",
         "name",
         "is_active",
@@ -99,7 +109,6 @@ REQUIRED_SCHEMA = {
         "updated_at",
     },
 }
-
 
 
 def _validate_required_schema(cursor):

@@ -421,6 +421,154 @@ def validate_unit_conversion_migration(database):
             "unit conversion row(s). Migration history was not updated."
         )
 
+
+def check_nested_package_migration_preflight(database):
+    """Reject existing migration-007 objects before applying its DDL."""
+    sql = """
+        SELECT
+            (
+                SELECT COUNT(*)
+                FROM INFORMATION_SCHEMA.COLUMNS
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND TABLE_NAME = 'package_contents'
+                  AND COLUMN_NAME = 'nested_package_specification_id'
+            ) AS nested_columns,
+
+            (
+                SELECT COUNT(*)
+                FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS
+                WHERE CONSTRAINT_SCHEMA = DATABASE()
+                  AND TABLE_NAME = 'package_contents'
+                  AND CONSTRAINT_NAME =
+                      'fk_package_contents_nested_specification'
+                  AND CONSTRAINT_TYPE = 'FOREIGN KEY'
+            ) AS nested_foreign_keys,
+
+            (
+                SELECT COUNT(*)
+                FROM INFORMATION_SCHEMA.STATISTICS
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND TABLE_NAME = 'package_contents'
+                  AND INDEX_NAME =
+                      'idx_package_contents_nested_specification'
+            ) AS nested_indexes
+    """
+
+    result = run_mysql(database, sql)
+
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Migration 007 preflight inspection failed: "
+            + result.stderr.strip()
+        )
+
+    values = result.stdout.strip().split("\t")
+    if len(values) != 3:
+        raise RuntimeError(
+            "Migration 007 preflight returned an unexpected result."
+        )
+
+    nested_columns, nested_foreign_keys, nested_indexes = map(int, values)
+
+    if nested_columns or nested_foreign_keys or nested_indexes:
+        raise RuntimeError(
+            "Migration 007 schema objects already exist. "
+            "Expected no migration-007 objects before DDL. "
+            "Inspect the database manually before retrying."
+        )
+
+
+def validate_nested_package_migration(database):
+    """Verify migration 007's nested package schema definitions."""
+    sql = """
+        SELECT
+            (
+                SELECT COUNT(*)
+                FROM INFORMATION_SCHEMA.COLUMNS
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND TABLE_NAME = 'package_contents'
+                  AND COLUMN_NAME = 'nested_package_specification_id'
+                  AND DATA_TYPE = 'int'
+                  AND COLUMN_TYPE = 'int unsigned'
+                  AND IS_NULLABLE = 'YES'
+            ) AS valid_column,
+
+            (
+                SELECT COUNT(*)
+                FROM (
+                    SELECT k.CONSTRAINT_NAME
+                    FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE k
+                    JOIN INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS r
+                      ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA
+                     AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME
+                     AND r.TABLE_NAME = k.TABLE_NAME
+                    WHERE k.CONSTRAINT_SCHEMA = DATABASE()
+                      AND k.TABLE_NAME = 'package_contents'
+                      AND k.CONSTRAINT_NAME =
+                          'fk_package_contents_nested_specification'
+                      AND k.COLUMN_NAME =
+                          'nested_package_specification_id'
+                      AND k.ORDINAL_POSITION = 1
+                      AND k.REFERENCED_TABLE_NAME = 'package_specifications'
+                      AND k.REFERENCED_TABLE_SCHEMA = DATABASE()
+                      AND k.REFERENCED_COLUMN_NAME = 'id'
+                      AND r.UPDATE_RULE = 'CASCADE'
+                      AND r.DELETE_RULE = 'RESTRICT'
+                    GROUP BY k.CONSTRAINT_NAME
+                    HAVING COUNT(*) = 1
+                ) AS exact_fk
+            ) AS valid_foreign_key,
+
+            (
+                SELECT COUNT(*)
+                FROM (
+                    SELECT INDEX_NAME
+                    FROM INFORMATION_SCHEMA.STATISTICS
+                    WHERE TABLE_SCHEMA = DATABASE()
+                      AND TABLE_NAME = 'package_contents'
+                      AND INDEX_NAME =
+                          'idx_package_contents_nested_specification'
+                      AND NON_UNIQUE = 1
+                    GROUP BY INDEX_NAME
+                    HAVING COUNT(*) = 1
+                       AND SUM(
+                           CASE
+                               WHEN SEQ_IN_INDEX = 1
+                                AND COLUMN_NAME =
+                                    'nested_package_specification_id'
+                               THEN 1 ELSE 0
+                           END
+                       ) = 1
+                ) AS exact_index
+            ) AS valid_index
+    """
+
+    result = run_mysql(database, sql)
+
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Migration 007 post-migration validation failed: "
+            + result.stderr.strip()
+        )
+
+    values = result.stdout.strip().split("\t")
+    if len(values) != 3:
+        raise RuntimeError(
+            "Migration 007 validation returned an unexpected result."
+        )
+
+    valid_column, valid_foreign_key, valid_index = map(int, values)
+
+    if (
+        valid_column != 1
+        or valid_foreign_key != 1
+        or valid_index != 1
+    ):
+        raise RuntimeError(
+            "Migration 007 schema validation failed. "
+            "Inspect the test database; migration history was not updated."
+        )
+
 def main():
     parser = argparse.ArgumentParser(
         description="Apply migrations to an isolated test database."
@@ -429,6 +577,27 @@ def main():
     args = parser.parse_args()
 
     database = args.database.strip()
+
+    expected_database = os.environ.get(
+        "INVENTORY_TEST_DATABASE", ""
+    ).strip()
+    confirmed_database = os.environ.get(
+        "INVENTORY_TEST_DATABASE_CONFIRM", ""
+    ).strip()
+    disposable_database = os.environ.get(
+        "INVENTORY_TEST_DATABASE_DISPOSABLE", ""
+    ).strip()
+
+    if not (
+        expected_database == database
+        and confirmed_database == database
+        and disposable_database == database
+    ):
+        parser.error(
+            "Database must exactly match INVENTORY_TEST_DATABASE, "
+            "INVENTORY_TEST_DATABASE_CONFIRM, and "
+            "INVENTORY_TEST_DATABASE_DISPOSABLE."
+        )
 
     if not re.fullmatch(
         r"inventory_migration_[A-Za-z0-9_]+",
@@ -557,6 +726,7 @@ def main():
             "product_brands",
             "product_variants",
         },
+        "007_nested_package_specifications.sql": set(),
     }
 
     migration_versions = {migration.name for migration in migrations}
@@ -719,6 +889,11 @@ def main():
                     f"Migration {version} is recorded, but tables are missing: "
                     + ", ".join(missing_tables)
                 )
+            if version == "007_nested_package_specifications.sql":
+                try:
+                    validate_nested_package_migration(database)
+                except RuntimeError as exc:
+                    parser.error(str(exc))
 
         for version, expected_tables in migration_table_groups.items():
             if (
@@ -771,6 +946,8 @@ def main():
 
         if version == "005_unit_conversion_dimension_integrity.sql":
             check_unit_conversion_preflight(database)
+        elif version == "007_nested_package_specifications.sql":
+            check_nested_package_migration_preflight(database)
 
         print(f"Applying: {version}")
         result = run_mysql(database, file=migration)
@@ -784,6 +961,8 @@ def main():
 
         if version == "005_unit_conversion_dimension_integrity.sql":
             validate_unit_conversion_migration(database)
+        elif version == "007_nested_package_specifications.sql":
+            validate_nested_package_migration(database)
 
         # Record success only after the complete SQL file succeeds.
         result = run_mysql(

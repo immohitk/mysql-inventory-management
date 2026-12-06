@@ -1,3 +1,4 @@
+
 """Validate package-content mappings in an isolated migration database."""
 
 import argparse
@@ -31,12 +32,12 @@ def main() -> None:
             SELECT COUNT(*)
             FROM package_specifications
         """,
-        
+
         "package_contents": """
             SELECT COUNT(*)
             FROM package_contents
         """,
-        
+
         "specifications_without_contents": """
             SELECT COUNT(*)
             FROM package_specifications AS ps
@@ -46,7 +47,7 @@ def main() -> None:
                 WHERE pc.package_specification_id = ps.id
             )
         """,
-        
+
         "contents_without_specification": """
             SELECT COUNT(*)
             FROM package_contents AS pc
@@ -54,20 +55,21 @@ def main() -> None:
                 ON ps.id = pc.package_specification_id
             WHERE ps.id IS NULL
         """,
-        
+
         "contents_without_valid_unit": """
             SELECT COUNT(*)
             FROM package_contents AS pc
-            LEFT JOIN units AS u ON u.id = pc.unit_id
+            LEFT JOIN units AS u
+                ON u.id = pc.unit_id
             WHERE u.id IS NULL
         """,
-        
+
         "contents_with_invalid_quantity": """
             SELECT COUNT(*)
             FROM package_contents
             WHERE quantity <= 0
         """,
-        
+
         "contents_with_invalid_form": """
             SELECT COUNT(*)
             FROM package_contents AS pc
@@ -76,7 +78,7 @@ def main() -> None:
             WHERE pc.package_form_id IS NOT NULL
               AND pf.id IS NULL
         """,
-        
+
         "contents_with_invalid_parent": """
             SELECT COUNT(*)
             FROM package_contents AS child
@@ -89,12 +91,16 @@ def main() -> None:
         """,
 
         "parent_chains_with_cycles": """
-            WITH RECURSIVE parent_walk
-                (start_id, current_id, path, has_cycle) AS (
+            WITH RECURSIVE parent_walk (
+                start_id,
+                current_id,
+                path,
+                has_cycle
+            ) AS (
                 SELECT
                     id,
                     id,
-                    CAST(CONCAT(',', id, ',') AS CHAR(4000)),
+                    JSON_ARRAY(id),
                     0
                 FROM package_contents
 
@@ -103,19 +109,91 @@ def main() -> None:
                 SELECT
                     pw.start_id,
                     pc.parent_content_id,
-                    CONCAT(pw.path, pc.parent_content_id, ','),
-                    LOCATE(
-                        CONCAT(',', pc.parent_content_id, ','),
-                        pw.path
-                    ) > 0
+                    JSON_ARRAY_APPEND(
+                        pw.path,
+                        '$',
+                        pc.parent_content_id
+                    ),
+                    JSON_CONTAINS(
+                        pw.path,
+                        CAST(pc.parent_content_id AS JSON),
+                        '$'
+                    )
                 FROM parent_walk AS pw
-                JOIN package_contents AS pc
+                INNER JOIN package_contents AS pc
                     ON pc.id = pw.current_id
                 WHERE pc.parent_content_id IS NOT NULL
                   AND pw.has_cycle = 0
             )
             SELECT COUNT(DISTINCT start_id)
             FROM parent_walk
+            WHERE has_cycle = 1
+        """,
+
+        "contents_with_invalid_nested_specification": """
+            SELECT COUNT(*)
+            FROM package_contents AS pc
+            LEFT JOIN package_specifications AS nested
+                ON nested.id = pc.nested_package_specification_id
+            WHERE pc.nested_package_specification_id IS NOT NULL
+              AND nested.id IS NULL
+        """,
+
+        "contents_with_conflicting_package_references": """
+            SELECT COUNT(*)
+            FROM package_contents
+            WHERE package_form_id IS NOT NULL
+              AND nested_package_specification_id IS NOT NULL
+        """,
+
+        "nested_contents_without_count_unit": """
+            SELECT COUNT(*)
+            FROM package_contents AS pc
+            LEFT JOIN units AS u
+                ON u.id = pc.unit_id
+            WHERE pc.nested_package_specification_id IS NOT NULL
+              AND (u.id IS NULL OR u.unit_type <> 'COUNT')
+        """,
+
+        "nested_specifications_with_cycles": """
+            WITH RECURSIVE specification_walk (
+                start_id,
+                current_id,
+                path,
+                has_cycle
+            ) AS (
+                SELECT
+                    id,
+                    id,
+                    JSON_ARRAY(id),
+                    0
+                FROM package_specifications
+
+                UNION ALL
+
+                SELECT
+                    sw.start_id,
+                    pc.nested_package_specification_id,
+                    JSON_ARRAY_APPEND(
+                        sw.path,
+                        '$',
+                        pc.nested_package_specification_id
+                    ),
+                    JSON_CONTAINS(
+                        sw.path,
+                        CAST(
+                            pc.nested_package_specification_id AS JSON
+                        ),
+                        '$'
+                    )
+                FROM specification_walk AS sw
+                INNER JOIN package_contents AS pc
+                    ON pc.package_specification_id = sw.current_id
+                WHERE pc.nested_package_specification_id IS NOT NULL
+                  AND sw.has_cycle = 0
+            )
+            SELECT COUNT(DISTINCT start_id)
+            FROM specification_walk
             WHERE has_cycle = 1
         """,
 
