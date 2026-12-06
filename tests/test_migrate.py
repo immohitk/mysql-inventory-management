@@ -253,13 +253,15 @@ class TestMigrationRunner(unittest.TestCase):
             {
                 "INVENTORY_TEST_DB_USER": "inventory_test_v043",
                 "INVENTORY_TEST_DB_PASSWORD": "unit-test-only-password",
+                "INVENTORY_TEST_DATABASE": "inventory_migration_test",
+                "INVENTORY_TEST_DATABASE_CONFIRM": "inventory_migration_test",
+                "INVENTORY_TEST_DATABASE_DISPOSABLE": "inventory_migration_test",
             },
         )
         self.credentials_patcher.start()
 
     def tearDown(self):
         self.credentials_patcher.stop()
-
 
     def run_main(self, database="inventory_migration_test", mysql_exists=True):
         with patch("sys.argv", ["migrate.py", "--database", database]):
@@ -448,6 +450,19 @@ class TestMigrationRunner(unittest.TestCase):
             MagicMock(returncode=0, stdout="0", stderr=""),  # 006 not recorded
             MagicMock(returncode=0, stdout="", stderr=""),   # Apply 006
             MagicMock(returncode=0, stdout="", stderr=""),   # Record 006
+            MagicMock(returncode=0, stdout="0", stderr=""),  # 007 not recorded
+            MagicMock(
+                returncode=0,
+                stdout="0\t0\t0",
+                stderr="",
+            ),  # 007 preflight
+            MagicMock(returncode=0, stdout="", stderr=""),   # Apply 007
+            MagicMock(
+                returncode=0,
+                stdout="1\t1\t1",
+                stderr="",
+            ),  # 007 post-migration validation
+            MagicMock(returncode=0, stdout="", stderr=""),   # Record 007
         ]
 
         with patch(
@@ -470,6 +485,7 @@ class TestMigrationRunner(unittest.TestCase):
                 "004_supplier_offer_evidence.sql",
                 "005_unit_conversion_dimension_integrity.sql",
                 "006_create_product_brand_variant_catalogue.sql",
+                "007_nested_package_specifications.sql",
             ],
         )
 
