@@ -1,4 +1,3 @@
-
 from decimal import Decimal, InvalidOperation
 
 from app.db.connection import DatabaseConnection
