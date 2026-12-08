@@ -569,6 +569,173 @@ def validate_nested_package_migration(database):
             "Inspect the test database; migration history was not updated."
         )
 
+
+def check_product_inventory_unit_preflight(database):
+    """Require the exact legacy product columns before migration 008 DDL."""
+    sql = """
+        SELECT
+            (SELECT COUNT(*)
+             FROM INFORMATION_SCHEMA.COLUMNS
+             WHERE TABLE_SCHEMA = DATABASE()
+               AND TABLE_NAME = 'products'
+               AND COLUMN_NAME = 'inventory_unit_id'
+            ) AS inventory_unit_column,
+            (SELECT COUNT(*)
+             FROM INFORMATION_SCHEMA.COLUMNS
+             WHERE TABLE_SCHEMA = DATABASE()
+               AND TABLE_NAME = 'products'
+               AND COLUMN_NAME = 'quantity'
+               AND DATA_TYPE = 'int'
+               AND COLUMN_TYPE = 'int unsigned'
+               AND IS_NULLABLE = 'NO'
+               AND COLUMN_DEFAULT = '0'
+            ) AS legacy_quantity,
+            (SELECT COUNT(*)
+             FROM INFORMATION_SCHEMA.COLUMNS
+             WHERE TABLE_SCHEMA = DATABASE()
+               AND TABLE_NAME = 'products'
+               AND COLUMN_NAME = 'reorder_level'
+               AND DATA_TYPE = 'int'
+               AND COLUMN_TYPE = 'int unsigned'
+               AND IS_NULLABLE = 'NO'
+               AND COLUMN_DEFAULT = '0'
+            ) AS legacy_reorder_level,
+            (SELECT COUNT(*)
+             FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS
+             WHERE CONSTRAINT_SCHEMA = DATABASE()
+               AND TABLE_NAME = 'products'
+               AND CONSTRAINT_NAME = 'fk_products_inventory_unit'
+               AND CONSTRAINT_TYPE = 'FOREIGN KEY'
+            ) AS inventory_unit_foreign_key,
+            (SELECT COUNT(*)
+             FROM INFORMATION_SCHEMA.STATISTICS
+             WHERE TABLE_SCHEMA = DATABASE()
+               AND TABLE_NAME = 'products'
+               AND INDEX_NAME = 'idx_products_inventory_unit_id'
+            ) AS inventory_unit_index
+    """
+
+    result = run_mysql(database, sql)
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Migration 008 preflight inspection failed: "
+            + result.stderr.strip()
+        )
+
+    values = result.stdout.strip().split("\t")
+    if len(values) != 5:
+        raise RuntimeError(
+            "Migration 008 preflight returned an unexpected result."
+        )
+
+    unit_column, quantity, reorder_level, foreign_key, index = map(int, values)
+    if (unit_column, quantity, reorder_level, foreign_key, index) != (0, 1, 1, 0, 0):
+        raise RuntimeError(
+            "Migration 008 preflight found an unexpected or partial products "
+            "schema. Expected no inventory-unit column/FK/index and the exact "
+            "legacy integer quantity columns. Inspect manually before retrying."
+        )
+
+
+def validate_product_inventory_unit_migration(database):
+    """Verify migration 008 columns, FK and index before recording history."""
+    sql = """
+        SELECT
+            (SELECT COUNT(*)
+             FROM INFORMATION_SCHEMA.COLUMNS
+             WHERE TABLE_SCHEMA = DATABASE()
+               AND TABLE_NAME = 'products'
+               AND COLUMN_NAME = 'inventory_unit_id'
+               AND DATA_TYPE = 'int'
+               AND COLUMN_TYPE = 'int unsigned'
+               AND IS_NULLABLE = 'YES'
+            ) AS valid_inventory_unit_column,
+            (SELECT COUNT(*)
+             FROM INFORMATION_SCHEMA.COLUMNS
+             WHERE TABLE_SCHEMA = DATABASE()
+               AND TABLE_NAME = 'products'
+               AND COLUMN_NAME = 'quantity'
+               AND DATA_TYPE = 'decimal'
+               AND COLUMN_TYPE = 'decimal(14,4) unsigned'
+               AND NUMERIC_PRECISION = 14
+               AND NUMERIC_SCALE = 4
+               AND IS_NULLABLE = 'NO'
+               AND COLUMN_DEFAULT = '0.0000'
+            ) AS valid_quantity,
+            (SELECT COUNT(*)
+             FROM INFORMATION_SCHEMA.COLUMNS
+             WHERE TABLE_SCHEMA = DATABASE()
+               AND TABLE_NAME = 'products'
+               AND COLUMN_NAME = 'reorder_level'
+               AND DATA_TYPE = 'decimal'
+               AND COLUMN_TYPE = 'decimal(14,4) unsigned'
+               AND NUMERIC_PRECISION = 14
+               AND NUMERIC_SCALE = 4
+               AND IS_NULLABLE = 'NO'
+               AND COLUMN_DEFAULT = '0.0000'
+            ) AS valid_reorder_level,
+            (SELECT COUNT(*)
+             FROM (
+                 SELECT k.CONSTRAINT_NAME
+                 FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE k
+                 JOIN INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS r
+                   ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA
+                  AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME
+                  AND r.TABLE_NAME = k.TABLE_NAME
+                 WHERE k.CONSTRAINT_SCHEMA = DATABASE()
+                   AND k.TABLE_NAME = 'products'
+                   AND k.CONSTRAINT_NAME = 'fk_products_inventory_unit'
+                   AND k.COLUMN_NAME = 'inventory_unit_id'
+                   AND k.ORDINAL_POSITION = 1
+                   AND k.REFERENCED_TABLE_SCHEMA = DATABASE()
+                   AND k.REFERENCED_TABLE_NAME = 'units'
+                   AND k.REFERENCED_COLUMN_NAME = 'id'
+                   AND r.UPDATE_RULE = 'CASCADE'
+                   AND r.DELETE_RULE = 'RESTRICT'
+                 GROUP BY k.CONSTRAINT_NAME
+                 HAVING COUNT(*) = 1
+             ) AS exact_fk
+            ) AS valid_foreign_key,
+            (SELECT COUNT(*)
+             FROM (
+                 SELECT INDEX_NAME
+                 FROM INFORMATION_SCHEMA.STATISTICS
+                 WHERE TABLE_SCHEMA = DATABASE()
+                   AND TABLE_NAME = 'products'
+                   AND INDEX_NAME = 'idx_products_inventory_unit_id'
+                   AND NON_UNIQUE = 1
+                 GROUP BY INDEX_NAME
+                 HAVING COUNT(*) = 1
+                    AND SUM(
+                        CASE
+                            WHEN SEQ_IN_INDEX = 1
+                             AND COLUMN_NAME = 'inventory_unit_id'
+                            THEN 1 ELSE 0
+                        END
+                    ) = 1
+             ) AS exact_index
+            ) AS valid_index
+    """
+
+    result = run_mysql(database, sql)
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Migration 008 post-migration validation failed: "
+            + result.stderr.strip()
+        )
+
+    values = result.stdout.strip().split("\t")
+    if len(values) != 5:
+        raise RuntimeError(
+            "Migration 008 validation returned an unexpected result."
+        )
+
+    if tuple(map(int, values)) != (1, 1, 1, 1, 1):
+        raise RuntimeError(
+            "Migration 008 schema validation failed. Migration history was "
+            "not updated; inspect the database manually."
+        )
+
 def main():
     parser = argparse.ArgumentParser(
         description="Apply migrations to an isolated test database."
@@ -727,6 +894,7 @@ def main():
             "product_variants",
         },
         "007_nested_package_specifications.sql": set(),
+        "008_product_inventory_units.sql": set(),
     }
 
     migration_versions = {migration.name for migration in migrations}
@@ -894,6 +1062,11 @@ def main():
                     validate_nested_package_migration(database)
                 except RuntimeError as exc:
                     parser.error(str(exc))
+            elif version == "008_product_inventory_units.sql":
+                try:
+                    validate_product_inventory_unit_migration(database)
+                except RuntimeError as exc:
+                    parser.error(str(exc))
 
         for version, expected_tables in migration_table_groups.items():
             if (
@@ -948,6 +1121,8 @@ def main():
             check_unit_conversion_preflight(database)
         elif version == "007_nested_package_specifications.sql":
             check_nested_package_migration_preflight(database)
+        elif version == "008_product_inventory_units.sql":
+            check_product_inventory_unit_preflight(database)
 
         print(f"Applying: {version}")
         result = run_mysql(database, file=migration)
@@ -963,6 +1138,8 @@ def main():
             validate_unit_conversion_migration(database)
         elif version == "007_nested_package_specifications.sql":
             validate_nested_package_migration(database)
+        elif version == "008_product_inventory_units.sql":
+            validate_product_inventory_unit_migration(database)
 
         # Record success only after the complete SQL file succeeds.
         result = run_mysql(

@@ -16,6 +16,7 @@ REQUIRED_MIGRATIONS = {
     "005_unit_conversion_dimension_integrity.sql",
     "006_create_product_brand_variant_catalogue.sql",
     "007_nested_package_specifications.sql",
+    "008_product_inventory_units.sql",
 }
 
 
@@ -33,6 +34,7 @@ REQUIRED_SCHEMA = {
         "id",
         "category_id",
         "supplier_id",
+        "inventory_unit_id",
         "sku",
         "name",
         "description",

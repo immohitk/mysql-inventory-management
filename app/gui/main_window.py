@@ -3,6 +3,7 @@ from tkinter import ttk
 
 from app.gui.categories import CategoryFrame
 from app.gui.products import ProductFrame
+from app.gui.units import UnitFrame
 from app.gui.suppliers import SupplierFrame
 from app.gui.purchases import PurchaseFrame
 
@@ -36,6 +37,7 @@ class MainWindow(tk.Tk):
         )
 
         categories_tab = CategoryFrame(notebook)
+        units_tab = UnitFrame(notebook)
         self.products_tab = ProductFrame(notebook)
         suppliers_tab = SupplierFrame(notebook)
         purchases_tab = PurchaseFrame(
@@ -51,6 +53,11 @@ class MainWindow(tk.Tk):
         notebook.add(
             self.products_tab,
             text="Products",
+        )
+
+        notebook.add(
+            units_tab,
+            text="Units",
         )
 
         notebook.add(

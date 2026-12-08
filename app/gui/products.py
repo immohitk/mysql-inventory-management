@@ -2,6 +2,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 from app.services.product_service import ProductService
+from app.services.unit_service import UnitService
 
 
 class ProductFrame(ttk.Frame):
@@ -11,8 +12,30 @@ class ProductFrame(ttk.Frame):
         super().__init__(parent, padding=15)
 
         self.service = ProductService()
+        self.unit_service = UnitService(self.service.db)
+        self.unit_options = {}
+        self.unit_labels_by_id = {}
+        self._load_inventory_units()
 
         self._build_ui()
+
+    def _load_inventory_units(self):
+        """Load explicit units for product base-unit selection."""
+        units = self.unit_service.list_units()
+        self.unit_options = {
+            f"{unit_id} - {name} ({code}) [{unit_type}]": unit_id
+            for unit_id, name, code, unit_type in units
+        }
+        self.unit_labels_by_id = {
+            unit_id: f"{name} ({code}) [{unit_type}]"
+            for unit_id, name, code, unit_type in units
+        }
+        if hasattr(self, "inventory_unit_combo"):
+            self.inventory_unit_combo.configure(values=tuple(self.unit_options))
+
+    def _selected_inventory_unit_id(self):
+        """Return the selected unit ID, or None for an unassigned legacy row."""
+        return self.unit_options.get(self.inventory_unit_combo.get().strip())
 
     def _build_ui(self):
         title = ttk.Label(
@@ -165,8 +188,31 @@ class ProductFrame(ttk.Frame):
             sticky="ew",
         )
 
-        ttk.Label(form_frame, text="Description:").grid(
+        ttk.Label(form_frame, text="Inventory Unit:").grid(
             row=4,
+            column=0,
+            padx=(0, 10),
+            pady=5,
+            sticky="w",
+        )
+
+        self.inventory_unit_combo = ttk.Combobox(
+            form_frame,
+            width=28,
+            state="readonly",
+            values=tuple(self.unit_options),
+        )
+        self.inventory_unit_combo.grid(
+            row=4,
+            column=1,
+            padx=(0, 15),
+            pady=5,
+            sticky="ew",
+        )
+        self.inventory_unit_combo.set("")
+
+        ttk.Label(form_frame, text="Description:").grid(
+            row=5,
             column=0,
             padx=(0, 10),
             pady=5,
@@ -175,7 +221,7 @@ class ProductFrame(ttk.Frame):
 
         self.description_entry = ttk.Entry(form_frame, width=30)
         self.description_entry.grid(
-            row=4,
+            row=5,
             column=1,
             columnspan=3,
             padx=(0, 10),
@@ -185,7 +231,7 @@ class ProductFrame(ttk.Frame):
 
         button_frame = ttk.Frame(form_frame)
         button_frame.grid(
-            row=5,
+            row=6,
             column=0,
             columnspan=4,
             pady=(10, 0),
@@ -236,6 +282,7 @@ class ProductFrame(ttk.Frame):
             "selling_price",
             "quantity",
             "reorder_level",
+            "inventory_unit",
         )
 
         self.tree = ttk.Treeview(
@@ -259,6 +306,7 @@ class ProductFrame(ttk.Frame):
             "selling_price": "Selling Price",
             "quantity": "Quantity",
             "reorder_level": "Reorder Level",
+            "inventory_unit": "Inventory Unit",
         }
 
         for column, heading in headings.items():
@@ -273,6 +321,7 @@ class ProductFrame(ttk.Frame):
         self.tree.column("selling_price", width=110, anchor="center")
         self.tree.column("quantity", width=80, anchor="center")
         self.tree.column("reorder_level", width=100, anchor="center")
+        self.tree.column("inventory_unit", width=180, anchor="center")
 
         horizontal_scrollbar = ttk.Scrollbar(
             table_frame,
@@ -309,8 +358,9 @@ class ProductFrame(ttk.Frame):
             supplier_id = int(self.supplier_id_entry.get().strip())
             cost_price = float(self.cost_price_entry.get().strip())
             selling_price = float(self.selling_price_entry.get().strip())
-            quantity = int(self.quantity_entry.get().strip())
-            reorder_level = int(self.reorder_level_entry.get().strip())
+            quantity = self.quantity_entry.get().strip()
+            reorder_level = self.reorder_level_entry.get().strip()
+            inventory_unit_id = self._selected_inventory_unit_id()
             description = self.description_entry.get().strip()
 
             self.service.create_product(
@@ -323,6 +373,7 @@ class ProductFrame(ttk.Frame):
                 selling_price=selling_price,
                 quantity=quantity,
                 reorder_level=reorder_level,
+                inventory_unit_id=inventory_unit_id,
             )
 
             self.refresh_products()
@@ -340,7 +391,8 @@ class ProductFrame(ttk.Frame):
             )
 
     def refresh_products(self):
-        """Reload products from the database."""
+        """Reload products and the available inventory-unit catalogue."""
+        self._load_inventory_units()
         for item in self.tree.get_children():
             self.tree.delete(item)
 
@@ -362,6 +414,10 @@ class ProductFrame(ttk.Frame):
                     product[7],
                     product[8],
                     product[9],
+                    (
+                        self.unit_labels_by_id.get(product[10], "Unassigned")
+                        if product[10] is not None else "Unassigned"
+                    ),
                 ),
             )
 
@@ -407,6 +463,16 @@ class ProductFrame(ttk.Frame):
         self.reorder_level_entry.delete(0, tk.END)
         self.reorder_level_entry.insert(0, product[9])
 
+        self.inventory_unit_combo.set(
+            next(
+                (
+                    label for label, unit_id in self.unit_options.items()
+                    if unit_id == product[10]
+                ),
+                "",
+            )
+        )
+
         self.description_entry.delete(0, tk.END)
         self.description_entry.insert(0, product[5])
 
@@ -431,8 +497,9 @@ class ProductFrame(ttk.Frame):
             supplier_id = int(self.supplier_id_entry.get().strip())
             cost_price = float(self.cost_price_entry.get().strip())
             selling_price = float(self.selling_price_entry.get().strip())
-            quantity = int(self.quantity_entry.get().strip())
-            reorder_level = int(self.reorder_level_entry.get().strip())
+            quantity = self.quantity_entry.get().strip()
+            reorder_level = self.reorder_level_entry.get().strip()
+            inventory_unit_id = self._selected_inventory_unit_id()
             description = self.description_entry.get().strip()
 
             self.service.update_product(
@@ -446,6 +513,7 @@ class ProductFrame(ttk.Frame):
                 selling_price=selling_price,
                 quantity=quantity,
                 reorder_level=reorder_level,
+                inventory_unit_id=inventory_unit_id,
             )
 
             self.refresh_products()
@@ -512,4 +580,5 @@ class ProductFrame(ttk.Frame):
         self.selling_price_entry.delete(0, tk.END)
         self.quantity_entry.delete(0, tk.END)
         self.reorder_level_entry.delete(0, tk.END)
+        self.inventory_unit_combo.set("")
         self.description_entry.delete(0, tk.END)

@@ -463,6 +463,19 @@ class TestMigrationRunner(unittest.TestCase):
                 stderr="",
             ),  # 007 post-migration validation
             MagicMock(returncode=0, stdout="", stderr=""),   # Record 007
+            MagicMock(returncode=0, stdout="0", stderr=""),  # 008 not recorded
+            MagicMock(
+                returncode=0,
+                stdout="0\t1\t1\t0\t0",
+                stderr="",
+            ),  # 008 exact legacy-schema preflight
+            MagicMock(returncode=0, stdout="", stderr=""),   # Apply 008
+            MagicMock(
+                returncode=0,
+                stdout="1\t1\t1\t1\t1",
+                stderr="",
+            ),  # 008 post-migration validation
+            MagicMock(returncode=0, stdout="", stderr=""),   # Record 008
         ]
 
         with patch(
@@ -486,6 +499,7 @@ class TestMigrationRunner(unittest.TestCase):
                 "005_unit_conversion_dimension_integrity.sql",
                 "006_create_product_brand_variant_catalogue.sql",
                 "007_nested_package_specifications.sql",
+                "008_product_inventory_units.sql",
             ],
         )
 
@@ -1143,6 +1157,66 @@ class TestRunMysqlDatabaseGuard(unittest.TestCase):
                 migrate.validate_unit_conversion_migration(
                     "inventory_migration_test"
                 )
+
+
+class TestProductInventoryUnitMigration(unittest.TestCase):
+    @patch("database.migrate.run_mysql")
+    def test_preflight_accepts_exact_legacy_products_schema(self, run_mysql):
+        run_mysql.return_value = MagicMock(
+            returncode=0,
+            stdout="0\t1\t1\t0\t0",
+            stderr="",
+        )
+
+        migrate.check_product_inventory_unit_preflight(
+            "inventory_migration_test"
+        )
+
+        run_mysql.assert_called_once()
+
+    @patch("database.migrate.run_mysql")
+    def test_preflight_rejects_partial_or_unexpected_products_schema(
+        self, run_mysql
+    ):
+        run_mysql.return_value = MagicMock(
+            returncode=0,
+            stdout="1\t1\t1\t0\t0",
+            stderr="",
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "partial products schema"):
+            migrate.check_product_inventory_unit_preflight(
+                "inventory_migration_test"
+            )
+
+    @patch("database.migrate.run_mysql")
+    def test_postflight_accepts_complete_product_inventory_unit_schema(
+        self, run_mysql
+    ):
+        run_mysql.return_value = MagicMock(
+            returncode=0,
+            stdout="1\t1\t1\t1\t1",
+            stderr="",
+        )
+
+        migrate.validate_product_inventory_unit_migration(
+            "inventory_migration_test"
+        )
+
+    @patch("database.migrate.run_mysql")
+    def test_postflight_rejects_incomplete_product_inventory_unit_schema(
+        self, run_mysql
+    ):
+        run_mysql.return_value = MagicMock(
+            returncode=0,
+            stdout="1\t1\t0\t1\t1",
+            stderr="",
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "schema validation failed"):
+            migrate.validate_product_inventory_unit_migration(
+                "inventory_migration_test"
+            )
 
 
 if __name__ == "__main__":

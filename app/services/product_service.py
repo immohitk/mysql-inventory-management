@@ -8,8 +8,26 @@ from app.db.connection import DatabaseConnection
 class ProductService:
     """Provide CRUD operations for products."""
 
+    MAX_QUANTITY = Decimal("10000000000")
+
     def __init__(self, db=None):
         self.db = db or DatabaseConnection()
+
+    def _validate_inventory_unit(self, inventory_unit_id):
+        inventory_unit_id = self._validate_id(
+            inventory_unit_id, "Inventory unit ID"
+        )
+        cursor = self.db.execute(
+            "SELECT id FROM units WHERE id = %s",
+            (inventory_unit_id,),
+        )
+        try:
+            unit = cursor.fetchone()
+        finally:
+            cursor.close()
+        if unit is None:
+            raise ValueError("Selected inventory unit does not exist.")
+        return inventory_unit_id
 
     def create_product(
         self,
@@ -22,8 +40,9 @@ class ProductService:
         selling_price=0,
         quantity=0,
         reorder_level=0,
+        inventory_unit_id=None,
     ):
-        """Create a new product."""
+        """Create a new product with an explicit inventory base unit."""
         category_id = self._validate_id(category_id, "Category ID")
         supplier_id = self._validate_id(supplier_id, "Supplier ID")
         sku = self._validate_sku(sku)
@@ -33,6 +52,9 @@ class ProductService:
         selling_price = self._validate_price(selling_price, "Selling price")
         quantity = self._validate_quantity(quantity, "Quantity")
         reorder_level = self._validate_quantity(reorder_level, "Reorder level")
+        if inventory_unit_id is None:
+            raise ValueError("An inventory unit is required for a new product.")
+        inventory_unit_id = self._validate_inventory_unit(inventory_unit_id)
 
         if selling_price < cost_price:
             raise ValueError("Selling price cannot be lower than cost price.")
@@ -43,6 +65,7 @@ class ProductService:
                 INSERT INTO products (
                     category_id,
                     supplier_id,
+                    inventory_unit_id,
                     sku,
                     name,
                     description,
@@ -51,11 +74,12 @@ class ProductService:
                     quantity,
                     reorder_level
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     category_id,
                     supplier_id,
+                    inventory_unit_id,
                     sku,
                     name,
                     description,
@@ -80,7 +104,7 @@ class ProductService:
 
             if error.errno == 1452:
                 raise ValueError(
-                    "Category or supplier does not exist."
+                    "Category, supplier, or inventory unit does not exist."
                 ) from error
 
             raise
@@ -92,18 +116,23 @@ class ProductService:
         cursor = self.db.execute(
             """
             SELECT
-                id,
-                category_id,
-                supplier_id,
-                sku,
-                name,
-                description,
-                cost_price,
-                selling_price,
-                quantity,
-                reorder_level
-            FROM products
-            WHERE id = %s
+                p.id,
+                p.category_id,
+                p.supplier_id,
+                p.sku,
+                p.name,
+                p.description,
+                p.cost_price,
+                p.selling_price,
+                p.quantity,
+                p.reorder_level,
+                p.inventory_unit_id,
+                u.name,
+                u.code,
+                u.unit_type
+            FROM products AS p
+            LEFT JOIN units AS u ON u.id = p.inventory_unit_id
+            WHERE p.id = %s
             """,
             (product_id,),
         )
@@ -118,18 +147,23 @@ class ProductService:
         cursor = self.db.execute(
             """
             SELECT
-                id,
-                category_id,
-                supplier_id,
-                sku,
-                name,
-                description,
-                cost_price,
-                selling_price,
-                quantity,
-                reorder_level
-            FROM products
-            ORDER BY id
+                p.id,
+                p.category_id,
+                p.supplier_id,
+                p.sku,
+                p.name,
+                p.description,
+                p.cost_price,
+                p.selling_price,
+                p.quantity,
+                p.reorder_level,
+                p.inventory_unit_id,
+                u.name,
+                u.code,
+                u.unit_type
+            FROM products AS p
+            LEFT JOIN units AS u ON u.id = p.inventory_unit_id
+            ORDER BY p.id
             """
         )
 
@@ -153,20 +187,25 @@ class ProductService:
         cursor = self.db.execute(
             """
             SELECT
-                id,
-                category_id,
-                supplier_id,
-                sku,
-                name,
-                description,
-                cost_price,
-                selling_price,
-                quantity,
-                reorder_level
-            FROM products
-            WHERE sku LIKE %s
-               OR name LIKE %s
-            ORDER BY name
+                p.id,
+                p.category_id,
+                p.supplier_id,
+                p.sku,
+                p.name,
+                p.description,
+                p.cost_price,
+                p.selling_price,
+                p.quantity,
+                p.reorder_level,
+                p.inventory_unit_id,
+                u.name,
+                u.code,
+                u.unit_type
+            FROM products AS p
+            LEFT JOIN units AS u ON u.id = p.inventory_unit_id
+            WHERE p.sku LIKE %s
+               OR p.name LIKE %s
+            ORDER BY p.name
             """,
             (pattern, pattern),
         )
@@ -183,19 +222,24 @@ class ProductService:
         cursor = self.db.execute(
             """
             SELECT
-                id,
-                category_id,
-                supplier_id,
-                sku,
-                name,
-                description,
-                cost_price,
-                selling_price,
-                quantity,
-                reorder_level
-            FROM products
-            WHERE category_id = %s
-            ORDER BY name
+                p.id,
+                p.category_id,
+                p.supplier_id,
+                p.sku,
+                p.name,
+                p.description,
+                p.cost_price,
+                p.selling_price,
+                p.quantity,
+                p.reorder_level,
+                p.inventory_unit_id,
+                u.name,
+                u.code,
+                u.unit_type
+            FROM products AS p
+            LEFT JOIN units AS u ON u.id = p.inventory_unit_id
+            WHERE p.category_id = %s
+            ORDER BY p.name
             """,
             (category_id,),
         )
@@ -212,19 +256,24 @@ class ProductService:
         cursor = self.db.execute(
             """
             SELECT
-                id,
-                category_id,
-                supplier_id,
-                sku,
-                name,
-                description,
-                cost_price,
-                selling_price,
-                quantity,
-                reorder_level
-            FROM products
-            WHERE supplier_id = %s
-            ORDER BY name
+                p.id,
+                p.category_id,
+                p.supplier_id,
+                p.sku,
+                p.name,
+                p.description,
+                p.cost_price,
+                p.selling_price,
+                p.quantity,
+                p.reorder_level,
+                p.inventory_unit_id,
+                u.name,
+                u.code,
+                u.unit_type
+            FROM products AS p
+            LEFT JOIN units AS u ON u.id = p.inventory_unit_id
+            WHERE p.supplier_id = %s
+            ORDER BY p.name
             """,
             (supplier_id,),
         )
@@ -246,8 +295,9 @@ class ProductService:
         selling_price=0,
         quantity=0,
         reorder_level=0,
+        inventory_unit_id=None,
     ):
-        """Update an existing product."""
+        """Update product details without silently reinterpreting stock."""
         product_id = self._validate_id(product_id, "Product ID")
         category_id = self._validate_id(category_id, "Category ID")
         supplier_id = self._validate_id(supplier_id, "Supplier ID")
@@ -262,6 +312,39 @@ class ProductService:
         if selling_price < cost_price:
             raise ValueError("Selling price cannot be lower than cost price.")
 
+        current_cursor = self.db.execute(
+            "SELECT inventory_unit_id, quantity, reorder_level FROM products WHERE id = %s",
+            (product_id,),
+        )
+        try:
+            current = current_cursor.fetchone()
+        finally:
+            current_cursor.close()
+        if current is None:
+            raise ValueError("Product not found.")
+
+        current_unit_id, current_quantity, current_reorder_level = current
+        current_quantity = Decimal(str(current_quantity))
+        current_reorder_level = Decimal(str(current_reorder_level))
+        if current_unit_id is None and (
+            quantity != current_quantity
+            or reorder_level != current_reorder_level
+        ):
+            raise ValueError(
+                "Stock quantity or reorder level cannot be changed until this "
+                "product has a verified inventory unit."
+            )
+
+        if inventory_unit_id is not None:
+            inventory_unit_id = self._validate_inventory_unit(inventory_unit_id)
+            if inventory_unit_id != current_unit_id and (
+                current_quantity != 0 or current_reorder_level != 0
+            ):
+                raise ValueError(
+                    "Inventory unit cannot be changed while stock or reorder "
+                    "level is non-zero. Verify and map the legacy unit first."
+                )
+
         try:
             cursor = self.db.execute(
                 """
@@ -269,6 +352,7 @@ class ProductService:
                 SET
                     category_id = %s,
                     supplier_id = %s,
+                    inventory_unit_id = COALESCE(%s, inventory_unit_id),
                     sku = %s,
                     name = %s,
                     description = %s,
@@ -281,6 +365,7 @@ class ProductService:
                 (
                     category_id,
                     supplier_id,
+                    inventory_unit_id,
                     sku,
                     name,
                     description,
@@ -311,7 +396,7 @@ class ProductService:
 
             if error.errno == 1452:
                 raise ValueError(
-                    "Category or supplier does not exist."
+                    "Category, supplier, or inventory unit does not exist."
                 ) from error
 
             raise
@@ -420,10 +505,19 @@ class ProductService:
 
         return value
 
-    @staticmethod
-    def _validate_quantity(value, field_name):
-        """Validate a non-negative integer quantity."""
-        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
-            raise ValueError(f"{field_name} must be a non-negative integer.")
-
-        return value
+    @classmethod
+    def _validate_quantity(cls, value, field_name):
+        """Validate a finite non-negative quantity to four decimal places."""
+        if isinstance(value, bool):
+            raise ValueError(f"{field_name} must be a non-negative number.")
+        try:
+            quantity = Decimal(str(value))
+        except (TypeError, ValueError, ArithmeticError):
+            raise ValueError(f"{field_name} must be a valid number.") from None
+        if not quantity.is_finite() or quantity < 0:
+            raise ValueError(f"{field_name} must be a finite non-negative number.")
+        if quantity.as_tuple().exponent < -4:
+            raise ValueError(f"{field_name} must have at most 4 decimal places.")
+        if quantity >= cls.MAX_QUANTITY:
+            raise ValueError(f"{field_name} exceeds the supported range.")
+        return quantity
