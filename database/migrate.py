@@ -738,30 +738,30 @@ def main():
             + ", ".join(sorted(unmapped_migrations))
         )
 
-        for migration_name, expected_tables in migration_table_groups.items():
-            present_tables = expected_tables & existing_tables
+    for migration_name, expected_tables in migration_table_groups.items():
+        present_tables = expected_tables & existing_tables
 
-            if not present_tables or present_tables == expected_tables:
-                continue
+        if not present_tables or present_tables == expected_tables:
+            continue
 
-            # Migration 006 is recoverable only from the exact partial state
-            # previously inspected: brands and product_brands exist, while
-            # product_variants has not yet been created.
-            recoverable_006_state = (
-                migration_name == "006_create_product_brand_variant_catalogue.sql"
-                and present_tables == {"brands", "product_brands"}
-                and "product_variants" not in existing_tables
-            )
+        # Migration 006 is recoverable only from the exact partial state
+        # previously inspected: brands and product_brands exist, while
+        # product_variants has not yet been created.
+        recoverable_006_state = (
+            migration_name == "006_create_product_brand_variant_catalogue.sql"
+            and present_tables == {"brands", "product_brands"}
+            and "product_variants" not in existing_tables
+        )
 
-            if recoverable_006_state:
-                continue
+        if recoverable_006_state:
+            continue
 
-            missing_tables = sorted(expected_tables - present_tables)
-            parser.error(
-                f"Partial migration state detected for {migration_name}; "
-                "missing tables: "
-                + ", ".join(missing_tables)
-            )
+        missing_tables = sorted(expected_tables - present_tables)
+        parser.error(
+            f"Partial migration state detected for {migration_name}; "
+            "missing tables: "
+            + ", ".join(missing_tables)
+        )
 
     history_table_exists = "schema_migrations" in existing_tables
 

@@ -604,6 +604,7 @@ class TestMigrationRunner(unittest.TestCase):
                     "purchases\n"
                     "sale_items\n"
                     "sales\n"
+                    "schema_migrations\n"
                     "suppliers\n"
                     "units\n"
                 ),
@@ -621,6 +622,83 @@ class TestMigrationRunner(unittest.TestCase):
 
         self.assertEqual(error.exception.code, 2)
         self.assertEqual(run_mysql.call_count, 2)
+
+    @patch("database.migrate.run_mysql")
+    def test_allows_only_exact_recoverable_006_partial_state(self, run_mysql):
+        run_mysql.side_effect = [
+            MagicMock(
+                returncode=0,
+                stdout="inventory_migration_test\tinventory_test_v043@localhost",
+                stderr="",
+            ),
+            MagicMock(
+                returncode=0,
+                stdout=(
+                    "brands\n"
+                    "categories\n"
+                    "product_brands\n"
+                    "products\n"
+                    "purchase_items\n"
+                    "purchases\n"
+                    "sale_items\n"
+                    "sales\n"
+                    "schema_migrations\n"
+                    "suppliers\n"
+                ),
+                stderr="",
+            ),
+            MagicMock(
+                returncode=0,
+                stdout="version\tvarchar\t255\tNO\tPRI\t\n",
+                stderr="",
+            ),
+        ]
+
+        with patch("sys.stderr") as stderr:
+            with self.assertRaises(SystemExit) as error:
+                self.run_main()
+
+        self.assertEqual(error.exception.code, 2)
+        self.assertEqual(run_mysql.call_count, 3)
+        self.assertIn("applied_at", str(stderr.write.call_args_list))
+
+    @patch("database.migrate.run_mysql")
+    def test_rejects_nonrecoverable_partial_006_state_before_history_inspection(
+        self, run_mysql
+    ):
+        run_mysql.side_effect = [
+            MagicMock(
+                returncode=0,
+                stdout="inventory_migration_test\tinventory_test_v043@localhost",
+                stderr="",
+            ),
+            MagicMock(
+                returncode=0,
+                stdout=(
+                    "brands\n"
+                    "categories\n"
+                    "products\n"
+                    "purchase_items\n"
+                    "purchases\n"
+                    "sale_items\n"
+                    "sales\n"
+                    "schema_migrations\n"
+                    "suppliers\n"
+                ),
+                stderr="",
+            ),
+        ]
+
+        with patch("sys.stderr") as stderr:
+            with self.assertRaises(SystemExit) as error:
+                self.run_main()
+
+        self.assertEqual(error.exception.code, 2)
+        self.assertEqual(run_mysql.call_count, 2)
+        self.assertIn(
+            "Partial migration state detected for",
+            str(stderr.write.call_args_list),
+        )
 
     @patch("database.migrate.run_mysql")
     def test_rejects_recorded_migration_with_missing_tables(self, run_mysql):
