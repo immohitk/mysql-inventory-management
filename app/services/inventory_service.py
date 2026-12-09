@@ -6,6 +6,8 @@ from app.db.connection import DatabaseConnection
 class InventoryService:
     """Business logic for inventory stock operations."""
 
+    MAX_STOCK_QUANTITY = Decimal("9999999999.9999")
+
     def __init__(self, db=None):
         self.db = db or DatabaseConnection()
         self._owns_connection = db is None
@@ -73,22 +75,37 @@ class InventoryService:
         quantity = self._validate_quantity(quantity)
         current_stock = self.get_product_stock(product_id)
 
+        resulting_stock = Decimal(str(current_stock)) + quantity
+
+        if resulting_stock > self.MAX_STOCK_QUANTITY:
+            raise ValueError(
+                "Resulting stock exceeds the supported inventory range."
+            )
+
         cursor = self.db.execute(
             """
             UPDATE products
             SET quantity = quantity + %s
             WHERE id = %s
+              AND quantity <= %s
             """,
-            (quantity, product_id),
+            (
+                quantity,
+                product_id,
+                self.MAX_STOCK_QUANTITY - quantity,
+            ),
         )
 
         rows_affected = cursor.rowcount
         cursor.close()
 
         if rows_affected != 1:
-            raise ValueError("Product stock could not be updated.")
+            raise ValueError(
+                "Resulting stock exceeds the supported inventory range "
+                "or the product stock could not be updated."
+            )
 
-        return Decimal(str(current_stock)) + quantity
+        return resulting_stock
 
     def close(self):
         """Close the database connection when owned by this service."""

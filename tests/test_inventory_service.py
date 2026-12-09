@@ -73,6 +73,38 @@ class TestInventoryService(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.service.stock_in(True, 1)
 
+    def test_stock_in_accepts_maximum_resulting_stock(self):
+        self.db.execute.return_value.fetchone.return_value = (
+            Decimal("9999999999.0000"),
+        )
+        self.db.execute.return_value.rowcount = 1
+
+        result = self.service.stock_in(1, Decimal("0.9999"))
+
+        self.assertEqual(result, Decimal("9999999999.9999"))
+        self.assertEqual(self.db.execute.call_count, 2)
+
+        update_call = self.db.execute.call_args_list[1]
+        self.assertIn("quantity <= %s", update_call.args[0])
+        self.assertEqual(
+            update_call.args[1],
+            (
+                Decimal("0.9999"),
+                1,
+                Decimal("9999999999.0000"),
+            ),
+        )
+
+    def test_stock_in_rejects_resulting_stock_above_maximum(self):
+        self.db.execute.return_value.fetchone.return_value = (
+            Decimal("9999999999.9999"),
+        )
+
+        with self.assertRaisesRegex(ValueError, "Resulting stock"):
+            self.service.stock_in(1, Decimal("0.0001"))
+
+        self.assertEqual(self.db.execute.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
