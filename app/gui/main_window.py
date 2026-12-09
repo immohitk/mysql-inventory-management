@@ -6,6 +6,7 @@ from app.gui.products import ProductFrame
 from app.gui.units import UnitFrame
 from app.gui.suppliers import SupplierFrame
 from app.gui.purchases import PurchaseFrame
+from app.gui.loose_receipts import LooseReceiptFrame
 
 
 class MainWindow(tk.Tk):
@@ -44,6 +45,10 @@ class MainWindow(tk.Tk):
             notebook,
             on_purchase_saved=self.refresh_products,
         )
+        loose_receipts_tab = LooseReceiptFrame(
+            notebook,
+            on_receipt_saved=self.refresh_products,
+        )
 
         notebook.add(
             categories_tab,
@@ -68,6 +73,11 @@ class MainWindow(tk.Tk):
         notebook.add(
             purchases_tab,
             text="Purchases",
+        )
+
+        notebook.add(
+            loose_receipts_tab,
+            text="Loose Receipts",
         )
 
     def refresh_products(self):
