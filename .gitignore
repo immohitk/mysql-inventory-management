@@ -34,3 +34,5 @@ htmlcov/
 /database/seed_demo.py.bak
 
 database/.integration-test-credentials.ps1
+/migration_runner_fix.patch
+/v0441_product_inventory_unit.patch
