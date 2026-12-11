@@ -106,9 +106,11 @@ The repository currently supports:
 - Retrieving a purchase header.
 - Retrieving purchase line items.
 - Retrieving purchase history.
-- Retrieving products associated with a purchase.
+- A product-by-purchase retrieval method exists, but its current implementation is defective: it executes the query without fetching the results and returns an undefined `products` variable.
 
 The repository accepts an optional shared database connection and closes it only when it owns that connection.
+
+The `get_products_by_purchase()` method currently does not fetch query results or close its cursor before returning. Its return statement references an undefined `products` variable, so the method raises `NameError` when executed. This is an existing repository defect that must be addressed before the method can be relied upon by the purchase workflow.
 
 The repository currently persists the legacy purchase fields. It does not persist supplier-offer identity, package snapshots, package-content snapshots, or historical conversion details.
 
