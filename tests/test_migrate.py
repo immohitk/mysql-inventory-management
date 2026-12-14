@@ -533,6 +533,88 @@ class TestMigrationRunner(unittest.TestCase):
         self.assertEqual(run_mysql.call_count, 5)
 
     @patch("database.migrate.run_mysql")
+    def test_does_not_record_008_when_postflight_validation_fails(
+        self, run_mysql
+    ):
+        run_mysql.side_effect = [
+            MagicMock(
+                returncode=0,
+                stdout=(
+                    "inventory_migration_test\t"
+                    "inventory_test_v043@localhost"
+                ),
+                stderr="",
+            ),
+            self.successful_schema_inspection(),
+            MagicMock(returncode=0, stdout="", stderr=""),  # History table
+            MagicMock(returncode=0, stdout="1", stderr=""),  # 001 recorded
+            MagicMock(returncode=0, stdout="0", stderr=""),  # 002 not recorded
+            MagicMock(returncode=0, stdout="", stderr=""),  # Apply 002
+            MagicMock(returncode=0, stdout="", stderr=""),  # Record 002
+            MagicMock(returncode=0, stdout="0", stderr=""),  # 003 not recorded
+            MagicMock(returncode=0, stdout="", stderr=""),  # Apply 003
+            MagicMock(returncode=0, stdout="", stderr=""),  # Record 003
+            MagicMock(returncode=0, stdout="0", stderr=""),  # 004 not recorded
+            MagicMock(returncode=0, stdout="", stderr=""),  # Apply 004
+            MagicMock(returncode=0, stdout="", stderr=""),  # Record 004
+            MagicMock(returncode=0, stdout="0", stderr=""),  # 005 not recorded
+            MagicMock(
+                returncode=0,
+                stdout="0\t0\t0\t0\t2",
+                stderr="",
+            ),  # 005 preflight
+            MagicMock(returncode=0, stdout="", stderr=""),  # Apply 005
+            MagicMock(
+                returncode=0,
+                stdout="1\t2\t2\t1\t1\t0",
+                stderr="",
+            ),  # 005 validation
+            MagicMock(returncode=0, stdout="", stderr=""),  # Record 005
+            MagicMock(returncode=0, stdout="0", stderr=""),  # 006 not recorded
+            MagicMock(returncode=0, stdout="", stderr=""),  # Apply 006
+            MagicMock(returncode=0, stdout="", stderr=""),  # Record 006
+            MagicMock(returncode=0, stdout="0", stderr=""),  # 007 not recorded
+            MagicMock(
+                returncode=0,
+                stdout="0\t0\t0",
+                stderr="",
+            ),  # 007 preflight
+            MagicMock(returncode=0, stdout="", stderr=""),  # Apply 007
+            MagicMock(
+                returncode=0,
+                stdout="1\t1\t1",
+                stderr="",
+            ),  # 007 validation
+            MagicMock(returncode=0, stdout="", stderr=""),  # Record 007
+            MagicMock(returncode=0, stdout="0", stderr=""),  # 008 not recorded
+            MagicMock(
+                returncode=0,
+                stdout="0\t1\t1\t0\t0",
+                stderr="",
+            ),  # 008 preflight
+            MagicMock(returncode=0, stdout="", stderr=""),  # Apply 008
+            MagicMock(
+                returncode=0,
+                stdout="1\t0\t1\t1\t1",
+                stderr="",
+            ),  # 008 postflight failure
+        ]
+
+        with patch(
+            "database.migrate.MIGRATIONS_DIR",
+            Path("database/migrations"),
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError, "schema validation failed"
+            ):
+                self.run_main()
+
+        self.assertEqual(run_mysql.call_count, 30)
+
+        final_call = run_mysql.call_args_list[-1]
+        self.assertIn("INFORMATION_SCHEMA.COLUMNS", str(final_call))
+
+    @patch("database.migrate.run_mysql")
     def test_reports_migration_tracking_failure(self, run_mysql):
         run_mysql.side_effect = [
             MagicMock(
@@ -1159,6 +1241,7 @@ class TestRunMysqlDatabaseGuard(unittest.TestCase):
                 )
 
 
+
 class TestProductInventoryUnitMigration(unittest.TestCase):
     @patch("database.migrate.run_mysql")
     def test_preflight_accepts_exact_legacy_products_schema(self, run_mysql):
@@ -1174,17 +1257,58 @@ class TestProductInventoryUnitMigration(unittest.TestCase):
 
         run_mysql.assert_called_once()
 
+    def test_preflight_rejects_each_unexpected_schema_condition(self):
+        invalid_results = (
+            "1\t1\t1\t0\t0",
+            "0\t0\t1\t0\t0",
+            "0\t1\t0\t0\t0",
+            "0\t1\t1\t1\t0",
+            "0\t1\t1\t0\t1",
+        )
+
+        for output in invalid_results:
+            with self.subTest(output=output):
+                with patch(
+                    "database.migrate.run_mysql",
+                    return_value=MagicMock(
+                        returncode=0,
+                        stdout=output,
+                        stderr="",
+                    ),
+                ):
+                    with self.assertRaisesRegex(
+                        RuntimeError, "unexpected or partial products schema"
+                    ):
+                        migrate.check_product_inventory_unit_preflight(
+                            "inventory_migration_test"
+                        )
+
     @patch("database.migrate.run_mysql")
-    def test_preflight_rejects_partial_or_unexpected_products_schema(
-        self, run_mysql
-    ):
+    def test_preflight_rejects_mysql_command_failure(self, run_mysql):
+        run_mysql.return_value = MagicMock(
+            returncode=1,
+            stdout="",
+            stderr="simulated MySQL failure",
+        )
+
+        with self.assertRaisesRegex(
+            RuntimeError, "preflight inspection failed"
+        ):
+            migrate.check_product_inventory_unit_preflight(
+                "inventory_migration_test"
+            )
+
+    @patch("database.migrate.run_mysql")
+    def test_preflight_rejects_unexpected_result_length(self, run_mysql):
         run_mysql.return_value = MagicMock(
             returncode=0,
-            stdout="1\t1\t1\t0\t0",
+            stdout="0\t1\t1\t0",
             stderr="",
         )
 
-        with self.assertRaisesRegex(RuntimeError, "partial products schema"):
+        with self.assertRaisesRegex(
+            RuntimeError, "unexpected result"
+        ):
             migrate.check_product_inventory_unit_preflight(
                 "inventory_migration_test"
             )
@@ -1203,20 +1327,62 @@ class TestProductInventoryUnitMigration(unittest.TestCase):
             "inventory_migration_test"
         )
 
-    @patch("database.migrate.run_mysql")
-    def test_postflight_rejects_incomplete_product_inventory_unit_schema(
-        self, run_mysql
-    ):
-        run_mysql.return_value = MagicMock(
-            returncode=0,
-            stdout="1\t1\t0\t1\t1",
-            stderr="",
+    def test_postflight_rejects_each_invalid_schema_condition(self):
+        invalid_results = (
+            "0\t1\t1\t1\t1",
+            "1\t0\t1\t1\t1",
+            "1\t1\t0\t1\t1",
+            "1\t1\t1\t0\t1",
+            "1\t1\t1\t1\t0",
         )
 
-        with self.assertRaisesRegex(RuntimeError, "schema validation failed"):
+        for output in invalid_results:
+            with self.subTest(output=output):
+                with patch(
+                    "database.migrate.run_mysql",
+                    return_value=MagicMock(
+                        returncode=0,
+                        stdout=output,
+                        stderr="",
+                    ),
+                ):
+                    with self.assertRaisesRegex(
+                        RuntimeError, "schema validation failed"
+                    ):
+                        migrate.validate_product_inventory_unit_migration(
+                            "inventory_migration_test"
+                        )
+
+    @patch("database.migrate.run_mysql")
+    def test_postflight_rejects_mysql_command_failure(self, run_mysql):
+        run_mysql.return_value = MagicMock(
+            returncode=1,
+            stdout="",
+            stderr="simulated MySQL failure",
+        )
+
+        with self.assertRaisesRegex(
+            RuntimeError, "post-migration validation failed"
+        ):
             migrate.validate_product_inventory_unit_migration(
                 "inventory_migration_test"
             )
+
+    @patch("database.migrate.run_mysql")
+    def test_postflight_rejects_unexpected_result_length(self, run_mysql):
+        run_mysql.return_value = MagicMock(
+            returncode=0,
+            stdout="1\t1\t1\t1",
+            stderr="",
+        )
+
+        with self.assertRaisesRegex(
+            RuntimeError, "unexpected result"
+        ):
+            migrate.validate_product_inventory_unit_migration(
+                "inventory_migration_test"
+            )
+
 
 
 if __name__ == "__main__":
