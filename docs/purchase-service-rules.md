@@ -328,6 +328,32 @@ If the required financial or inventory quantity basis is unresolved, the service
 
 The derived cost must retain its calculation basis and must not replace the original invoice values.
 
+### 8.5.1 Financial Cost Basis
+
+The financial calculation model is defined in:
+
+`docs/purchase-money-and-invoice-totals.md`
+
+The service must preserve the distinction between:
+
+- Net merchandise purchase amount.
+- Landed amount.
+- Tax amounts.
+- Ordered package and base-unit costs.
+- Received package and base-unit costs.
+
+Landed amount is net merchandise purchase amount plus applicable allocated
+additional charges. Taxes are excluded.
+
+When ordered and received quantities differ, both calculation bases must be
+preserved independently.
+
+A derived cost must use its corresponding verified quantity basis. Missing or
+unverified quantities must not produce guessed costs.
+
+The financial model must not automatically update product master cost prices
+or change inventory valuation.
+
 ## 9. Historical Data Requirements
 
 The purchase service must prepare sufficient information for historical transaction snapshots.

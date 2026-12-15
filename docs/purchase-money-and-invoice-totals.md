@@ -24,19 +24,19 @@ Purchase invoice calculations and inventory valuation are treated as separate co
 
 The following financial concepts must remain distinct.
 
-| Term                | Description                                           |
-| ------------------- | ----------------------------------------------------- |
-| Invoice line amount | Original monetary amount recorded for a purchase line |
-| Line discount       | Discount applied to an individual purchase line       |
-| Header discount     | Discount applied across the purchase                  |
-| Taxable base        | Amount on which a specified tax is calculated         |
-| Tax amount          | Explicitly supplied or calculated tax                 |
-| Additional charge   | Freight, handling or another purchase-related charge  |
-| Net line amount     | Invoice line amount after applicable discounts        |
-| Landed cost         | Purchase cost after applicable allocated charges      |
-| Package cost        | Cost associated with one complete package             |
-| Base-unit cost      | Cost associated with one inventory base unit          |
-| Purchase total      | Reconciled final purchase amount                      |
+| Term                | Description                                                                                 |
+| ------------------- | ------------------------------------------------------------------------------------------- |
+| Invoice line amount | Original monetary amount recorded for a purchase line                                       |
+| Line discount       | Discount applied to an individual purchase line                                             |
+| Header discount     | Discount applied across the purchase                                                        |
+| Taxable base        | Amount on which a specified tax is calculated                                               |
+| Tax amount          | Explicitly supplied or calculated tax                                                       |
+| Additional charge   | Freight, handling or another purchase-related charge                                        |
+| Net line amount     | Invoice line amount after applicable discounts                                              |
+| Landed cost         | Net merchandise purchase cost plus applicable allocated additional charges, excluding taxes |
+| Package cost        | Cost associated with one complete package                                                   |
+| Base-unit cost      | Cost associated with one inventory base unit                                                |
+| Purchase total      | Reconciled final purchase amount                                                            |
 
 A supplier offer price represents the price associated with a supplier's package specification. It is not automatically the historical invoice line amount.
 
@@ -144,6 +144,69 @@ Therefore:
 - Preserve the underlying financial amount and quantity basis.
 - Reject values exceeding the defined precision.
 - Do not automatically update product master cost prices from purchase invoices.
+
+### 5.1 Net Purchase Amount and Landed Amount
+
+The financial model distinguishes net merchandise purchase amount from landed
+amount.
+
+Net purchase amount is calculated after applicable line-level discounts and
+allocated header-level discounts.
+
+Landed amount is calculated as:
+
+`Landed Amount = Net Purchase Amount + Applicable Allocated Additional Charges`
+
+Applicable additional charges include explicitly recorded freight, handling
+and other purchase-related charges.
+
+**Taxes are excluded from landed amount.** Taxes remain separately calculated,
+represented and preserved as financial components.
+
+Taxes must not be silently included in derived package or base-unit costs.
+
+### 5.2 Ordered and Received Cost Bases
+
+When ordered and received quantities differ, preserve both calculation bases.
+
+For each purchase line:
+
+- Ordered package cost uses the applicable financial amount divided by the
+  ordered package quantity.
+- Ordered base-unit cost uses the applicable financial amount divided by the
+  verified base quantity corresponding to ordered packages.
+- Received package cost uses the applicable financial amount divided by the
+  received package quantity.
+- Received base-unit cost uses the applicable financial amount divided by the
+  verified actual received base quantity.
+
+Calculate both net purchase costs and landed costs separately.
+
+The corresponding net purchase amount or landed amount must be used consistently
+for each calculation.
+
+All quantities must have an established and compatible calculation basis.
+Missing or unverified quantities produce unavailable derived costs rather than
+guessed values.
+
+Derived costs retain eight-decimal precision using ROUND_HALF_UP at the
+defined persistence boundary.
+
+These calculations do not change inventory valuation or automatically update
+product master cost prices.
+
+Derived costs are calculated independently for each purchase line.
+
+For each line:
+
+- Net line amount is the original invoice line amount after its line
+  discount and allocated header discounts.
+- Landed line amount is the net line amount plus applicable line-level
+  charges and allocated header-level additional charges.
+- Tax amounts are excluded from both cost bases.
+
+The financial amount and quantity used in each derived cost calculation
+must refer to the same purchase line and compatible quantity basis.
 
 ## 6. Discounts
 
