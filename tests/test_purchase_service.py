@@ -158,9 +158,16 @@ class TestPurchaseServiceTransaction(unittest.TestCase):
             "rollback failed"
         )
 
-        with self.assertRaisesRegex(ValueError, "validation failed"):
+        with self.assertRaisesRegex(
+            ValueError, "validation failed"
+        ) as context:
             self.service.save_purchase(1, "2026-12-15", [{}])
 
+        self.assertIsInstance(context.exception.__cause__, RuntimeError)
+        self.assertEqual(
+            str(context.exception.__cause__),
+            "rollback failed",
+        )
         self.service.db.rollback.assert_called_once_with()
 
 
