@@ -73,6 +73,8 @@ class LooseUnitReceiptService:
         )
         quantity = self._validate_quantity(quantity)
 
+        self.db.start_transaction()
+
         try:
             cursor = self.db.execute(
                 """
@@ -115,7 +117,12 @@ class LooseUnitReceiptService:
             return converted_quantity
 
         except Exception:
-            self.db.rollback()
+            try:
+                self.db.rollback()
+            except Exception:
+                # Preserve the original processing or commit failure.
+                pass
+
             raise
 
     def close(self):

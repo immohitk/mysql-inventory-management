@@ -1,3 +1,4 @@
+
 import mysql.connector
 
 from app.config import DATABASE_CONFIG
@@ -15,6 +16,22 @@ class DatabaseConnection:
             self.connection = mysql.connector.connect(**DATABASE_CONFIG)
 
         return self.connection
+
+    def start_transaction(self):
+        """Start a new explicit transaction.
+
+        Refuse to reuse an already-active transaction so that this
+        operation cannot silently join unrelated transactional work.
+        """
+        connection = self.connect()
+
+        if connection.in_transaction:
+            raise RuntimeError(
+                "Cannot start a purchase transaction: "
+                "the database connection already has an active transaction."
+            )
+
+        connection.start_transaction()
 
     def execute(self, query, params=None):
         """Execute a SQL query and return the cursor."""

@@ -137,6 +137,8 @@ class PurchaseService:
 
     def save_purchase(self, supplier_id, purchase_date, items):
         """Create a purchase and update stock atomically."""
+        self.db.start_transaction()
+
         try:
             purchase = self.create_purchase(
                 supplier_id,
@@ -168,8 +170,12 @@ class PurchaseService:
 
             return purchase_id
 
-        except Exception:
-            self.db.rollback()
+        except Exception as original_error:
+            try:
+                self.db.rollback()
+            except Exception as rollback_error:
+                raise original_error from rollback_error
+
             raise
 
     def close(self):

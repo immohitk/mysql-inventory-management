@@ -1,0 +1,168 @@
+
+import unittest
+from decimal import Decimal
+from unittest.mock import MagicMock, call
+
+from app.services.purchase_service import PurchaseService
+
+
+class TestPurchaseServiceTransaction(unittest.TestCase):
+    def setUp(self):
+        self.service = PurchaseService.__new__(PurchaseService)
+
+        self.service.db = MagicMock()
+        self.service.repository = MagicMock()
+        self.service.inventory = MagicMock()
+
+        self.purchase = {
+            "supplier_id": 1,
+            "purchase_date": "2026-12-15",
+            "total_amount": Decimal("25.00"),
+            "items": [
+                {
+                    "product_id": 10,
+                    "quantity": 2,
+                    "unit_cost": Decimal("12.50"),
+                    "subtotal": Decimal("25.00"),
+                }
+            ],
+        }
+
+        self.service.create_purchase = MagicMock(
+            return_value=self.purchase
+        )
+        self.service.repository.create_purchase.return_value = 101
+
+    def test_success_starts_transaction_and_commits_once(self):
+        result = self.service.save_purchase(
+            1,
+            "2026-12-15",
+            [{"product_id": 10, "quantity": 2, "unit_cost": "12.50"}],
+        )
+
+        self.assertEqual(result, 101)
+        self.service.db.start_transaction.assert_called_once_with()
+        self.service.db.commit.assert_called_once_with()
+        self.service.db.rollback.assert_not_called()
+
+        self.service.create_purchase.assert_called_once()
+        self.service.repository.create_purchase.assert_called_once()
+        self.service.repository.create_purchase_item.assert_called_once()
+        self.service.inventory.stock_in.assert_called_once_with(
+            product_id=10,
+            quantity=2,
+        )
+
+    def test_transaction_starts_before_purchase_validation(self):
+        events = []
+
+        self.service.db.start_transaction.side_effect = (
+            lambda: events.append("start")
+        )
+        self.service.create_purchase.side_effect = (
+            lambda *args, **kwargs: (
+                events.append("validate"),
+                self.purchase,
+            )[1]
+        )
+
+        self.service.save_purchase(
+            1,
+            "2026-12-15",
+            [{"product_id": 10, "quantity": 2, "unit_cost": "12.50"}],
+        )
+
+        self.assertEqual(events[:2], ["start", "validate"])
+
+    def test_purchase_validation_failure_rolls_back(self):
+        self.service.create_purchase.side_effect = ValueError(
+            "Supplier does not exist."
+        )
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "Supplier does not exist",
+        ):
+            self.service.save_purchase(999, "2026-12-15", [])
+
+        self.service.db.start_transaction.assert_called_once_with()
+        self.service.db.rollback.assert_called_once_with()
+        self.service.db.commit.assert_not_called()
+        self.service.repository.create_purchase.assert_not_called()
+
+    def test_purchase_header_failure_rolls_back(self):
+        self.service.repository.create_purchase.side_effect = RuntimeError(
+            "header insert failed"
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "header insert failed"):
+            self.service.save_purchase(1, "2026-12-15", [{}])
+
+        self.service.db.rollback.assert_called_once_with()
+        self.service.db.commit.assert_not_called()
+
+    def test_purchase_item_failure_rolls_back(self):
+        self.service.repository.create_purchase_item.side_effect = RuntimeError(
+            "item insert failed"
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "item insert failed"):
+            self.service.save_purchase(1, "2026-12-15", [{}])
+
+        self.service.db.rollback.assert_called_once_with()
+        self.service.db.commit.assert_not_called()
+        self.service.inventory.stock_in.assert_not_called()
+
+    def test_inventory_failure_rolls_back(self):
+        self.service.inventory.stock_in.side_effect = RuntimeError(
+            "stock update failed"
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "stock update failed"):
+            self.service.save_purchase(1, "2026-12-15", [{}])
+
+        self.service.db.rollback.assert_called_once_with()
+        self.service.db.commit.assert_not_called()
+
+    def test_commit_failure_attempts_rollback_and_preserves_error(self):
+        self.service.db.commit.side_effect = RuntimeError(
+            "commit failed"
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "commit failed"):
+            self.service.save_purchase(1, "2026-12-15", [{}])
+
+        self.service.db.commit.assert_called_once_with()
+        self.service.db.rollback.assert_called_once_with()
+
+    def test_start_transaction_failure_does_not_rollback(self):
+        self.service.db.start_transaction.side_effect = RuntimeError(
+            "already has an active transaction"
+        )
+
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "already has an active transaction",
+        ):
+            self.service.save_purchase(1, "2026-12-15", [{}])
+
+        self.service.db.rollback.assert_not_called()
+        self.service.db.commit.assert_not_called()
+        self.service.create_purchase.assert_not_called()
+
+    def test_rollback_failure_does_not_mask_original_error(self):
+        self.service.create_purchase.side_effect = ValueError(
+            "validation failed"
+        )
+        self.service.db.rollback.side_effect = RuntimeError(
+            "rollback failed"
+        )
+
+        with self.assertRaisesRegex(ValueError, "validation failed"):
+            self.service.save_purchase(1, "2026-12-15", [{}])
+
+        self.service.db.rollback.assert_called_once_with()
+
+
+if __name__ == "__main__":
+    unittest.main()

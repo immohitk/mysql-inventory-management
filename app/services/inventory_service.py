@@ -64,7 +64,7 @@ class InventoryService:
         return quantity
 
     def stock_in(self, product_id, quantity):
-        """Increase product stock by a positive decimal quantity."""
+        """Increase stock using a row lock held by the caller's transaction."""
         if (
             not isinstance(product_id, int)
             or isinstance(product_id, bool)
@@ -73,9 +73,27 @@ class InventoryService:
             raise ValueError("Product ID must be a positive integer.")
 
         quantity = self._validate_quantity(quantity)
-        current_stock = self.get_product_stock(product_id)
 
-        resulting_stock = Decimal(str(current_stock)) + quantity
+        cursor = self.db.execute(
+            """
+            SELECT quantity
+            FROM products
+            WHERE id = %s
+            FOR UPDATE
+            """,
+            (product_id,),
+        )
+
+        try:
+            product = cursor.fetchone()
+        finally:
+            cursor.close()
+
+        if product is None:
+            raise ValueError("Product does not exist.")
+
+        current_stock = Decimal(str(product[0]))
+        resulting_stock = current_stock + quantity
 
         if resulting_stock > self.MAX_STOCK_QUANTITY:
             raise ValueError(
@@ -96,8 +114,10 @@ class InventoryService:
             ),
         )
 
-        rows_affected = cursor.rowcount
-        cursor.close()
+        try:
+            rows_affected = cursor.rowcount
+        finally:
+            cursor.close()
 
         if rows_affected != 1:
             raise ValueError(
