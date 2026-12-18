@@ -282,17 +282,16 @@ One record represents one delivery group against a purchase line.
 
 Proposed columns:
 
-| Column                            | Proposed type       | Purpose                                                        |
-| --------------------------------- | ------------------- | -------------------------------------------------------------- |
-| `id`                              | `INT UNSIGNED`      | Primary key                                                    |
-| `purchase_item_id`                | `INT UNSIGNED`      | Owning purchase line                                           |
-| `receipt_reference_snapshot`      | `VARCHAR(100) NULL` | Delivery reference                                             |
-| `received_at`                     | `DATETIME NULL`     | Receipt time                                                   |
-| `received_package_count`          | `DECIMAL(14,4)`     | Physical package count                                         |
-| `verification_status`             | `VARCHAR(30)`       | Receipt verification state                                     |
-| `notes_snapshot`                  | `TEXT NULL`         | Historical receipt notes                                       |
-| `captured_at`                     | `DATETIME`          | Capture time                                                   |
-| `condition_classification_status` | `VARCHAR(20)`       | Completeness of the receipt's package-condition classification |
+| Column                       | Proposed type       | Purpose                    |
+| ---------------------------- | ------------------- | -------------------------- |
+| `id`                         | `INT UNSIGNED`      | Primary key                |
+| `purchase_item_id`           | `INT UNSIGNED`      | Owning purchase line       |
+| `receipt_reference_snapshot` | `VARCHAR(100) NULL` | Delivery reference         |
+| `received_at`                | `DATETIME NULL`     | Receipt time               |
+| `received_package_count`     | `DECIMAL(14,4)`     | Physical package count     |
+| `verification_status`        | `VARCHAR(30)`       | Receipt verification state |
+| `notes_snapshot`             | `TEXT NULL`         | Historical receipt notes   |
+| `captured_at`                | `DATETIME`          | Capture time               |
 
 A purchase line may have multiple receipt groups.
 
@@ -304,7 +303,17 @@ The total received physical package count is derived from its receipt groups. Do
 - A partially filled or damaged physical package remains one physical package. Reduced or damaged contents must be represented through actual-content and condition snapshots, not by reducing the physical package count.
 - The sum of receipt-group physical package counts represents the purchase line's received physical package count. It must not be independently editable as a competing value.
 
-### 8.2.1 `purchase_item_delivery_discrepancy_snapshots`
+Derived receipt classification status values:
+
+- `NOT_STARTED`: No package-condition classification has been recorded.
+- `INCOMPLETE`: Some, but not all, received physical packages have been classified.
+- `COMPLETE`: All received physical packages have been classified.
+
+The status describes classification completeness only. It does not indicate package acceptance, rejection or inventory eligibility.
+
+Condition classification status is derived from the effective classification revision. When no classification revision exists, the receipt's classification status is `NOT_STARTED`.
+
+### 8.2 `purchase_item_delivery_discrepancy_snapshots`
 
 The discrepancy model uses a separate snapshot table.
 
@@ -386,19 +395,53 @@ Status rules:
 
 ## 9. Package Condition Snapshots
 
-### 9.1 `purchase_item_condition_snapshots`
+### 9.1 `purchase_item_condition_classification_snapshots`
 
-This table records condition breakdowns within receipt groups.
+This table represents one immutable condition-classification revision for one receipt group.
+
+Each revision contains the complete recorded condition breakdown applicable at the time it was captured. It includes every package assigned a condition category in that revision. Any unclassified remainder is derived from the receipt's physical package count and the aggregate classified package count; it is not represented by a condition record.
+
+A correction creates a new revision rather than modifying an existing revision.
+
+Proposed logical fields:
+
+- `id`: Classification revision identifier.
+- `receipt_snapshot_id`: Owning receipt group.
+- `revision_number`: Sequential revision number within the receipt.
+- `supersedes_classification_snapshot_id`: Optional reference to the preceding revision.
+- `classification_status`: `INCOMPLETE` or `COMPLETE`. `NOT_STARTED` is represented by the absence of a classification revision.
+- `captured_at`: Revision capture time.
+
+The first revision has no preceding revision.
+
+Every subsequent revision must preserve the complete condition breakdown, not merely the changed condition counts.
+
+Only the latest recorded revision in the valid sequential revision chain is effective for current condition-count reconciliation, regardless of whether its `classification_status` is `INCOMPLETE` or `COMPLETE`. Earlier revisions remain immutable historical observations and must not contribute to current condition-count reconciliation.
+
+Revision numbers must be unique within a receipt and must increase sequentially.
+
+Revision integrity requirements:
+
+- The first classification revision for a receipt must have `revision_number = 1` and a NULL `supersedes_classification_snapshot_id`.
+- Every subsequent revision must have a revision number exactly one greater than the preceding revision.
+- Each subsequent revision must directly reference the immediately preceding revision through `supersedes_classification_snapshot_id`.
+- The referenced preceding revision must belong to the same receipt.
+- A classification revision must not supersede itself or create a circular reference.
+- A revision must not have multiple successor revisions.
+
+### 9.2 `purchase_item_condition_snapshots`
+
+This table records condition breakdowns within a specific classification revision.
 
 Proposed columns:
 
-| Column                | Proposed type   | Purpose                             |
-| --------------------- | --------------- | ----------------------------------- |
-| `id`                  | `INT UNSIGNED`  | Primary key                         |
-| `receipt_snapshot_id` | `INT UNSIGNED`  | Owning receipt group                |
-| `condition_code`      | `VARCHAR(30)`   | Condition category                  |
-| `package_count`       | `DECIMAL(14,4)` | Physical packages in this condition |
-| `notes_snapshot`      | `TEXT NULL`     | Historical notes                    |
+| Column                       | Proposed type   | Purpose                             |
+| ---------------------------- | --------------- | ----------------------------------- |
+| `id`                         | `INT UNSIGNED`  | Primary key                         |
+| `classification_snapshot_id` | `INT UNSIGNED`  | Owning classification revision      |
+| `condition_code`             | `VARCHAR(30)`   | Condition category                  |
+| `package_count`              | `DECIMAL(14,4)` | Physical packages in this condition |
+| `notes_snapshot`             | `TEXT NULL`     | Historical notes                    |
 
 Proposed condition codes:
 
@@ -407,32 +450,35 @@ Proposed condition codes:
 - `PARTIALLY_FILLED`
 - `UNVERIFIED`
 
+`UNVERIFIED` represents a physical package that has been included in the condition breakdown but whose condition has not yet been verified. It counts toward the classified package total.
+
+An unclassified remainder represents physical packages that have not yet been assigned any condition category. It must not be represented by an `UNVERIFIED` condition record.
+
+These two states must remain distinct when calculating classification completeness.
+
 The exact accepted values must be enforced consistently by the service and persistence model.
 
-Rules:
+Classification and reconciliation requirements:
 
-1. Condition counts cannot exceed the receipt's physical package count.
-2. When classification is complete, condition counts must sum to the receipt count.
-3. Incomplete classification must remain explicitly incomplete.
-4. A partially filled package remains a physical package.
-5. Condition information must not silently alter financial amounts or inventory quantities.
+- Every condition record must reference an existing classification revision.
+- The referenced classification revision must belong to the same receipt whose physical package count is used for reconciliation.
+- Every recorded classification revision must contain at least one condition record. A receipt without a classification revision is `NOT_STARTED`.
+- Every condition record must have a `package_count` greater than zero.
+- Multiple records with the same condition code may be permitted to preserve separate observations or notes. Their counts must be aggregated within the owning classification revision.
+- Condition categories must represent mutually exclusive physical package counts. A physical package must be counted in exactly one condition category within a revision.
+- The aggregate classified package count is the sum of all condition-record package counts belonging to that revision. Records belonging to superseded revisions must never contribute to the current aggregate.
+- Classification completeness is represented exclusively by the `classification_status` of the owning classification revision.
+- `COMPLETE` requires the aggregate classified package count to equal the receipt's physical package count.
+- `INCOMPLETE` requires the aggregate classified package count to be greater than zero and strictly less than the receipt's physical package count.
+- The aggregate classified package count must never exceed the receipt's physical package count.
+- The unclassified remainder is the difference between the receipt's physical package count and the aggregate classified package count. It must remain identifiable as unclassified and must not be silently assigned to another condition category.
+- `UNVERIFIED` represents packages assigned a condition category whose condition has not yet been verified. These packages count toward the aggregate classified package count.
+- An unclassified remainder must not be represented by an `UNVERIFIED` condition record.
+- Fractional condition package counts are permitted only when the corresponding receipt and package rules support fractional physical package counts.
+- Condition classification must not imply acceptance, rejection, inventory posting or financial adjustment.
+- Condition information must not silently alter financial amounts or inventory quantities.
 
 Detailed inspection, acceptance, rejection and discrepancy-resolution workflows remain deferred.
-
-Additional integrity requirements:
-
-- Every condition snapshot must reference an existing receipt snapshot.
-- The sum of condition package counts must never exceed the receipt's physical package count, whether classification is complete or incomplete.
-- When classification is marked complete, the sum must equal the receipt's physical package count.
-- When classification is incomplete, the unclassified remainder must remain identifiable as unclassified; it must not be silently assigned to INTACT or another condition.
-- Multiple condition records with the same condition code may be permitted to preserve separate observations or notes. Their aggregate count must be used for reconciliation.
-- Classification completeness must be explicitly represented in the persistence model or through an equally unambiguous, verifiable mechanism.
-- Condition classification must not imply acceptance, rejection, inventory posting or financial adjustment.
-- Condition classification completeness is stored at receipt-group level, not independently on each condition record.
-- `NOT_STARTED` requires no condition records.
-- `INCOMPLETE` requires the aggregate classified package count to be below the receipt's physical package count.
-- `COMPLETE` requires the aggregate classified package count to equal the receipt's physical package count.
-- A receipt with zero classified packages must not be marked `COMPLETE` when its received package count is greater than zero.
 
 ## 10. Actual Received Content Snapshots
 
@@ -442,65 +488,52 @@ This table stores actual measured or verified contents of a receipt.
 
 Proposed columns:
 
-| Column                               | Proposed type               | Purpose                                                |
-| ------------------------------------ | --------------------------- | ------------------------------------------------------ |
-| `id`                                 | `INT UNSIGNED`              | Primary key                                            |
-| `receipt_snapshot_id`                | `INT UNSIGNED`              | Owning receipt                                         |
-| `condition_snapshot_id`              | `INT UNSIGNED NULL`         | Associated condition group                             |
-| `source_package_content_snapshot_id` | `INT UNSIGNED NULL`         | Corresponding package snapshot node                    |
-| `content_name_snapshot`              | `VARCHAR(150)`              | Historical content identity                            |
-| `quantity`                           | `DECIMAL(14,4) NULL`        | Actual measured quantity                               |
-| `unit_id_snapshot`                   | Pending schema verification | Original unit ID                                       |
-| `unit_name_snapshot`                 | `VARCHAR(100)`              | Historical unit name                                   |
-| `unit_code_snapshot`                 | `VARCHAR(40)`               | Historical unit code                                   |
-| `verification_status`                | `VARCHAR(30)`               | Measurement verification state                         |
-| `captured_at`                        | `DATETIME`                  | Capture time                                           |
-| `purchase_item_id`                   | `INT UNSIGNED`              | Owning purchase line                                   |
-| `package_snapshot_id`                | `INT UNSIGNED NULL`         | Package snapshot containing the referenced source node |
+| Column                               | Proposed type        | Purpose                                                      |
+| ------------------------------------ | -------------------- | ------------------------------------------------------------ |
+| `id`                                 | `INT UNSIGNED`       | Primary key                                                  |
+| `receipt_snapshot_id`                | `INT UNSIGNED`       | Owning receipt                                               |
+| `condition_snapshot_id`              | `INT UNSIGNED NULL`  | Associated condition record within a classification revision |
+| `source_package_content_snapshot_id` | `INT UNSIGNED NULL`  | Corresponding package snapshot node                          |
+| `content_name_snapshot`              | `VARCHAR(150)`       | Historical content identity                                  |
+| `quantity`                           | `DECIMAL(14,4) NULL` | Actual measured quantity                                     |
+| `unit_id_snapshot`                   | `INT UNSIGNED NULL`  | Original unit ID                                             |
+| `unit_name_snapshot`                 | `VARCHAR(100) NULL`  | Historical unit name                                         |
+| `unit_code_snapshot`                 | `VARCHAR(30) NULL`   | Historical unit code                                         |
+| `unit_type_snapshot`                 | `VARCHAR(30) NULL`   | Historical unit type                                         |
+| `verification_status`                | `VARCHAR(30)`        | Measurement verification state                               |
+| `captured_at`                        | `DATETIME`           | Capture time                                                 |
+| `purchase_item_id`                   | `INT UNSIGNED`       | Owning purchase line                                         |
+| `package_snapshot_id`                | `INT UNSIGNED NULL`  | Package snapshot containing the referenced source node       |
 
-Requirements:
+Requirements and relationship integrity:
 
 - Actual content must remain distinct from nominal package contents.
-- A catalogue quantity must never be represented as a verified receipt measurement.
+- A catalogue or package-specification quantity must never be represented as a verified actual receipt measurement.
 - An unavailable measurement must remain unavailable.
-- When a condition association exists, it must belong to the same receipt group.
-- When a source package-content snapshot association exists, it must belong to the relevant package snapshot for that purchase line.
-- A NULL quantity means the measurement is unavailable or unverified. It must not be interpreted as zero. A non-NULL quantity must have an explicit verification status and unit identity.
+- A condition association must reference a condition record belonging to a classification revision associated with the same receipt snapshot.
+- The condition association identifies the exact historical condition record associated with the actual-content record. It must not be automatically redirected when a later classification revision supersedes that revision.
+- A source package-content association must reference a node belonging to the identified package snapshot.
+- The package snapshot, receipt snapshot and actual-content record must belong to the same purchase line.
+- The `purchase_item_id` must match the purchase item owning the referenced receipt snapshot.
+- When `source_package_content_snapshot_id` is present, `package_snapshot_id` must also be present.
+- When `source_package_content_snapshot_id` is NULL, `package_snapshot_id` must remain NULL unless a separately documented relationship requires it.
+- Actual content may be recorded independently of a source package-content association. The absence of that association must not prevent preservation of an independently measured quantity.
+- Missing optional associations must remain NULL. They must not be guessed or reconstructed from mutable master data.
+- Composite foreign keys should enforce ownership relationships wherever practical. Where the database cannot enforce the complete ownership chain, the purchase service must validate it before persistence.
 
-Relationship integrity requirements:
+### 10.2 Measurement Integrity
 
-- A condition snapshot association must reference a condition belonging to
-  the same receipt snapshot.
-- A source package-content association must reference a node belonging to
-  the identified package snapshot.
-- The package snapshot must belong to the same purchase line as the receipt.
-- The receipt and actual-content record must belong to the same purchase line.
-- The `purchase_item_id` must match the purchase item owning the referenced
-  receipt snapshot.
-- When `source_package_content_snapshot_id` is present,
-  `package_snapshot_id` must also be present.
-- When `source_package_content_snapshot_id` is NULL,
-  `package_snapshot_id` must remain NULL unless a separate documented
-  relationship requires it.
-
-Composite foreign keys should enforce these relationships where practical.
-Where the database cannot enforce the complete ownership chain, the purchase
-service must validate it before persistence.
-
-A missing optional association must remain NULL; it must not be guessed.
-
-### 10.2 Measurement and ownership integrity
-
-- A NULL quantity represents an unavailable measurement. It must never be interpreted as zero.
-- A non-NULL quantity must have an explicit verification status and a complete historical unit identity.
-- Verification status must distinguish an unverified measurement from a verified measurement. The exact accepted status values remain subject to domain review.
-- A measurement must not be marked verified solely because a quantity was copied from a package specification or catalogue.
-- When quantity is NULL, the record must not imply that a measurement was completed.
-- When `source_package_content_snapshot_id` is present, the referenced node must belong to the specified `package_snapshot_id`.
-- The specified package snapshot must belong to the same `purchase_item_id` as the actual-content record.
-- The receipt snapshot, actual-content record and any condition association must belong to the same purchase line and receipt.
-- A record without a source package-content association may still preserve independently measured actual content. Its missing association must remain NULL.
-- The service must reject inconsistent ownership references before persistence. Composite foreign keys should enforce the relationships where practical.
+- A NULL quantity represents a measurement that is unavailable or has not been verified. It must never be interpreted as zero.
+- A NULL quantity must not carry a `VERIFIED` status or imply that a measurement was completed.
+- A non-NULL quantity must be non-negative and must have an explicit verification status.
+- A zero quantity, when permitted by the measurement domain, must be represented explicitly as zero and must not be used to represent an unavailable measurement.
+- A non-NULL quantity must have a complete historical unit identity, including the captured unit name, unit code and unit type.
+- The original unit ID must be retained when available and supported by the verified source schema.
+- When quantity is NULL, any available unit identity may be preserved. Unavailable unit identity fields must remain NULL and must not be inferred from current master data.
+- Verification status must distinguish an unverified measurement from a verified measurement. Exact accepted status values remain subject to domain review.
+- A non-NULL quantity may be marked `VERIFIED` only when the measurement was actually performed and verified.
+- A measurement must not be marked verified solely because a quantity was copied from a package specification, catalogue or other nominal source.
+- The purchase service must reject inconsistent measurement and ownership references before persistence.
 
 ## 11. Conversion Snapshots
 
@@ -510,23 +543,25 @@ This table identifies one ordered conversion sequence applied to an actual-conte
 
 Proposed columns:
 
-| Column                      | Proposed type               | Purpose                                                       |
-| --------------------------- | --------------------------- | ------------------------------------------------------------- |
-| `id`                        | `INT UNSIGNED`              | Primary key                                                   |
-| `purchase_item_id`          | `INT UNSIGNED`              | Owning purchase line                                          |
-| `content_snapshot_id`       | `INT UNSIGNED NULL`         | Related actual-content snapshot, where applicable             |
-| `chain_sequence`            | `INT UNSIGNED NULL`         | Ordering of independent conversion chains, where determinable |
-| `conversion_purpose`        | `VARCHAR(40)`               | Purpose of the conversion                                     |
-| `source_quantity`           | `DECIMAL(28,12)`            | Initial quantity before conversion                            |
-| `source_unit_id_snapshot`   | Pending schema verification | Original source unit ID                                       |
-| `source_unit_name_snapshot` | `VARCHAR(100)`              | Historical source unit name                                   |
-| `source_unit_code_snapshot` | `VARCHAR(40) NULL`          | Historical source unit code                                   |
-| `target_quantity`           | `DECIMAL(28,12) NULL`       | Final converted quantity, when resolved                       |
-| `target_unit_id_snapshot`   | Pending schema verification | Original target unit ID                                       |
-| `target_unit_name_snapshot` | `VARCHAR(100) NULL`         | Historical target unit name                                   |
-| `target_unit_code_snapshot` | `VARCHAR(40) NULL`          | Historical target unit code                                   |
-| `chain_status`              | `VARCHAR(20)`               | `COMPLETE` or `UNRESOLVED`                                    |
-| `captured_at`               | `DATETIME`                  | Capture time                                                  |
+| Column                      | Proposed type         | Purpose                                                       |
+| --------------------------- | --------------------- | ------------------------------------------------------------- |
+| `id`                        | `INT UNSIGNED`        | Primary key                                                   |
+| `purchase_item_id`          | `INT UNSIGNED`        | Owning purchase line                                          |
+| `content_snapshot_id`       | `INT UNSIGNED NULL`   | Related actual-content snapshot, where applicable             |
+| `chain_sequence`            | `INT UNSIGNED NULL`   | Ordering of independent conversion chains, where determinable |
+| `conversion_purpose`        | `VARCHAR(40)`         | Purpose of the conversion                                     |
+| `source_quantity`           | `DECIMAL(28,12)`      | Initial quantity before conversion                            |
+| `source_unit_id_snapshot`   | `INT UNSIGNED`        | Original source unit ID                                       |
+| `source_unit_name_snapshot` | `VARCHAR(100)`        | Historical source unit name                                   |
+| `source_unit_code_snapshot` | `VARCHAR(30)`         | Historical source unit code                                   |
+| `source_unit_type_snapshot` | `VARCHAR(30)`         | Historical source unit type                                   |
+| `target_quantity`           | `DECIMAL(28,12) NULL` | Final converted quantity, when resolved                       |
+| `target_unit_id_snapshot`   | `INT UNSIGNED NULL`   | Original target unit ID, when resolved                        |
+| `target_unit_name_snapshot` | `VARCHAR(100) NULL`   | Historical target unit name, when resolved                    |
+| `target_unit_code_snapshot` | `VARCHAR(30) NULL`    | Historical target unit code, when resolved                    |
+| `target_unit_type_snapshot` | `VARCHAR(30) NULL`    | Historical target unit type, when resolved                    |
+| `chain_status`              | `VARCHAR(20)`         | `COMPLETE` or `UNRESOLVED`                                    |
+| `captured_at`               | `DATETIME`            | Capture time                                                  |
 
 Required constraints and relationships:
 
@@ -548,22 +583,24 @@ This table preserves the individual conversion steps actually applied within a c
 
 Proposed columns:
 
-| Column                      | Proposed type               | Purpose                              |
-| --------------------------- | --------------------------- | ------------------------------------ |
-| `id`                        | `INT UNSIGNED`              | Primary key                          |
-| `conversion_chain_id`       | `INT UNSIGNED`              | Owning conversion chain              |
-| `step_number`               | `INT UNSIGNED`              | Position within the conversion chain |
-| `source_quantity`           | `DECIMAL(28,12)`            | Input quantity                       |
-| `source_unit_id_snapshot`   | Pending schema verification | Original source unit ID              |
-| `source_unit_name_snapshot` | `VARCHAR(100)`              | Historical source unit name          |
-| `source_unit_code_snapshot` | `VARCHAR(40) NULL`          | Historical source unit code          |
-| `target_quantity`           | `DECIMAL(28,12)`            | Output quantity                      |
-| `target_unit_id_snapshot`   | Pending schema verification | Original target unit ID              |
-| `target_unit_name_snapshot` | `VARCHAR(100)`              | Historical target unit name          |
-| `target_unit_code_snapshot` | `VARCHAR(40) NULL`          | Historical target unit code          |
-| `conversion_factor`         | `DECIMAL(28,12)`            | Applied conversion factor            |
-| `conversion_source`         | `VARCHAR(40)`               | Source or rule used                  |
-| `captured_at`               | `DATETIME`                  | Capture time                         |
+| Column                      | Proposed type    | Purpose                              |
+| --------------------------- | ---------------- | ------------------------------------ |
+| `id`                        | `INT UNSIGNED`   | Primary key                          |
+| `conversion_chain_id`       | `INT UNSIGNED`   | Owning conversion chain              |
+| `step_number`               | `INT UNSIGNED`   | Position within the conversion chain |
+| `source_quantity`           | `DECIMAL(28,12)` | Input quantity                       |
+| `source_unit_id_snapshot`   | `INT UNSIGNED`   | Original source unit ID              |
+| `source_unit_name_snapshot` | `VARCHAR(100)`   | Historical source unit name          |
+| `source_unit_code_snapshot` | `VARCHAR(30)`    | Historical source unit code          |
+| `source_unit_type_snapshot` | `VARCHAR(30)`    | Historical source unit type          |
+| `target_quantity`           | `DECIMAL(28,12)` | Output quantity                      |
+| `target_unit_id_snapshot`   | `INT UNSIGNED`   | Original target unit ID              |
+| `target_unit_name_snapshot` | `VARCHAR(100)`   | Historical target unit name          |
+| `target_unit_code_snapshot` | `VARCHAR(30)`    | Historical target unit code          |
+| `target_unit_type_snapshot` | `VARCHAR(30)`    | Historical target unit type          |
+| `conversion_factor`         | `DECIMAL(28,12)` | Applied conversion factor            |
+| `conversion_source`         | `VARCHAR(40)`    | Source or rule used                  |
+| `captured_at`               | `DATETIME`       | Capture time                         |
 
 Required constraints:
 
@@ -772,66 +809,54 @@ Line-level financial components must not be allocated again as header-level comp
 
 ## 14. Relationship Summary
 
-| Parent                            | Child                                     | Relationship                        |
-| --------------------------------- | ----------------------------------------- | ----------------------------------- |
-| `purchases`                       | `purchase_items`                          | One-to-many                         |
-| `purchase_items`                  | `purchase_item_offer_snapshots`           | One-to-one                          |
-| `purchase_items`                  | `purchase_item_package_snapshots`         | One-to-many by snapshot version     |
-| `purchase_item_package_snapshots` | `purchase_item_package_content_snapshots` | One-to-many                         |
-| Package content snapshot          | Package content snapshot                  | Self-reference within same snapshot |
-| `purchase_items`                  | `purchase_item_receipt_snapshots`         | One-to-many                         |
-| Receipt snapshots                 | Condition snapshots                       | One-to-many                         |
-| Receipt snapshots                 | Actual content snapshots                  | One-to-many                         |
-| Condition snapshots               | Actual content snapshots                  | Optional association                |
-| `purchase_items`                  | Delivery discrepancy snapshots            | One-to-many                         |
-| Receipt snapshots                 | Delivery discrepancy snapshots            | Optional association                |
-| `purchase_items`                  | Conversion chains                         | One-to-many                         |
-| Conversion chains                 | Conversion snapshots                      | One-to-many, ordered by step number |
-| `purchases`                       | Financial components                      | One-to-many                         |
-| `purchase_items`                  | Financial components                      | Optional line ownership             |
-| Financial components              | Financial allocations                     | One-to-many                         |
-| `purchase_items`                  | Financial allocations                     | One-to-many                         |
+| Parent                             | Child                                     | Relationship                        |
+| ---------------------------------- | ----------------------------------------- | ----------------------------------- |
+| `purchases`                        | `purchase_items`                          | One-to-many                         |
+| `purchase_items`                   | `purchase_item_offer_snapshots`           | One-to-one                          |
+| `purchase_items`                   | `purchase_item_package_snapshots`         | One-to-many by snapshot version     |
+| `purchase_item_package_snapshots`  | `purchase_item_package_content_snapshots` | One-to-many                         |
+| Package content snapshot           | Package content snapshot                  | Self-reference within same snapshot |
+| `purchase_items`                   | `purchase_item_receipt_snapshots`         | One-to-many                         |
+| Receipt snapshots                  | Condition classification snapshots        | One-to-many                         |
+| Condition classification snapshots | Condition snapshots                       | One-to-many                         |
+| Receipt snapshots                  | Actual content snapshots                  | One-to-many                         |
+| Condition snapshots                | Actual content snapshots                  | Optional association                |
+| `purchase_items`                   | Delivery discrepancy snapshots            | One-to-many                         |
+| Receipt snapshots                  | Delivery discrepancy snapshots            | Optional association                |
+| `purchase_items`                   | Conversion chains                         | One-to-many                         |
+| Conversion chains                  | Conversion snapshots                      | One-to-many, ordered by step number |
+| `purchases`                        | Financial components                      | One-to-many                         |
+| `purchase_items`                   | Financial components                      | Optional line ownership             |
+| Financial components               | Financial allocations                     | One-to-many                         |
+| `purchase_items`                   | Financial allocations                     | One-to-many                         |
 
 ### 14.1 Delivery Discrepancy Snapshot Relationship
 
-The proposed `purchase_item_delivery_discrepancy_snapshots` table records delivery quantity discrepancies independently of package condition.
+The authoritative proposed columns, data types, discrepancy categories, scope rules, verification status, resolution status and reconciliation requirements for `purchase_item_delivery_discrepancy_snapshots` are defined in Section 8.2.
 
-Proposed columns:
-
-| Column                      | Proposed type        | Purpose                                          |
-| --------------------------- | -------------------- | ------------------------------------------------ |
-| `id`                        | `INT UNSIGNED`       | Primary key                                      |
-| `purchase_item_id`          | `INT UNSIGNED`       | Owning purchase line                             |
-| `receipt_snapshot_id`       | `INT UNSIGNED NULL`  | Related receipt group, where applicable          |
-| `discrepancy_scope`         | `VARCHAR(20)`        | `LINE` or `RECEIPT`                              |
-| `discrepancy_type`          | `VARCHAR(30)`        | Discrepancy category                             |
-| `expected_package_count`    | `DECIMAL(14,4) NULL` | Historical expected quantity used for comparison |
-| `received_package_count`    | `DECIMAL(14,4) NULL` | Historical received quantity used for comparison |
-| `discrepancy_package_count` | `DECIMAL(14,4) NULL` | Recorded difference                              |
-| `verification_status`       | `VARCHAR(30)`        | Verification or resolution state                 |
-| `notes_snapshot`            | `TEXT NULL`          | Historical discrepancy notes                     |
-| `captured_at`               | `DATETIME`           | Capture time                                     |
+This subsection defines only the relationship requirements and must not introduce a separate or conflicting schema definition.
 
 Required relationships and rules:
 
-- Every discrepancy record belongs to one purchase line.
+- Every discrepancy record belongs to exactly one purchase line.
 - An optional receipt association must belong to the same purchase line.
-- `LINE` scope represents a purchase-line-level comparison.
-- `RECEIPT` scope represents a comparison explicitly associated with one receipt group.
+- `LINE` scope requires a NULL `receipt_snapshot_id`.
+- `RECEIPT` scope requires a non-NULL receipt reference belonging to the same purchase line.
 - Receipt-level expected quantities must be explicitly assigned for comparison. They must not be inferred by dividing the ordered quantity across receipts.
 - Line-level cumulative values must represent the comparison basis as captured at that time.
-- Multiple records must be allowed so later observations or corrections do not overwrite earlier historical assessments.
-- Unknown comparison values must remain `NULL`.
-- Discrepancy records must not be inferred from package condition classifications.
+- Unknown comparison values must remain NULL.
+- Multiple discrepancy records must be allowed so later observations or corrections do not overwrite earlier historical assessments.
+- Discrepancy records must remain independent of package-condition classifications. A condition classification must not automatically create or resolve a delivery discrepancy.
 
-All relationships must be designed to preserve historical interpretation without requiring current mutable master data.
+All relationships must preserve historical interpretation without requiring current mutable master data.
 
 ### 14.2 Cross-Relationship Ownership Constraints
 
 The relationship summary must preserve the following ownership and association rules:
 
-- Every receipt, package, offer, condition, actual-content, discrepancy and conversion snapshot must belong to its intended purchase line.
-- A condition snapshot must reference a receipt belonging to the same purchase line.
+- Every receipt, package, offer, condition-classification, condition, actual-content, discrepancy and conversion snapshot must belong to its intended purchase line.
+- Every condition classification revision must belong to a receipt snapshot associated with the intended purchase line.
+- A condition snapshot must reference a classification revision belonging to a receipt on the same purchase line.
 - An actual-content snapshot's optional condition association must belong to the same receipt as the actual-content snapshot.
 - An actual-content snapshot's optional source package-content association must belong to its specified package snapshot.
 - The referenced package snapshot and receipt must belong to the same purchase line as the actual-content snapshot.
@@ -912,7 +937,7 @@ These must not be pulled into this milestone without an explicit roadmap revisio
 Before creating migration SQL, verify:
 
 - [ ] Product variant primary-key type and relationship.
-- [ ] Unit primary-key type and available name/code fields.
+- [ ] Unit primary-key type and available name, code and unit-type fields.
 - [ ] Package form primary-key type and available name field.
 - [ ] Package-content primary-key type and actual supported columns.
 - [ ] Whether package contents have a persisted sibling-order field.
