@@ -895,6 +895,13 @@ def main():
         },
         "007_nested_package_specifications.sql": set(),
         "008_product_inventory_units.sql": set(),
+        "009_purchase_commercial_snapshots.sql": {
+            "purchase_item_offer_snapshots",
+            "purchase_item_package_snapshots",
+            "purchase_item_package_content_snapshots",
+            "purchase_financial_components",
+            "purchase_financial_component_allocations",
+        },
     }
 
     migration_versions = {migration.name for migration in migrations}

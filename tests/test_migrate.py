@@ -476,6 +476,9 @@ class TestMigrationRunner(unittest.TestCase):
                 stderr="",
             ),  # 008 post-migration validation
             MagicMock(returncode=0, stdout="", stderr=""),   # Record 008
+            MagicMock(returncode=0, stdout="0", stderr=""),  # 009 not recorded
+            MagicMock(returncode=0, stdout="", stderr=""),   # Apply 009
+            MagicMock(returncode=0, stdout="", stderr=""),   # Record 009
         ]
 
         with patch(
@@ -500,6 +503,7 @@ class TestMigrationRunner(unittest.TestCase):
                 "006_create_product_brand_variant_catalogue.sql",
                 "007_nested_package_specifications.sql",
                 "008_product_inventory_units.sql",
+                "009_purchase_commercial_snapshots.sql",
             ],
         )
 
