@@ -150,10 +150,10 @@ class PurchaseRepository:
         """
 
         cursor = self.db.execute(query, (purchase_id,))
-        products = cursor.fetchall()
-        cursor.close()
-
-        return products
+        try:
+            return cursor.fetchall()
+        finally:
+            cursor.close()
 
     def close(self):
         """Close the database connection when owned by this repository."""
