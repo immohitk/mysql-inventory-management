@@ -170,6 +170,57 @@ class TestPurchaseServiceTransaction(unittest.TestCase):
         )
         self.service.db.rollback.assert_called_once_with()
 
+    def test_later_stock_failure_rolls_back_entire_purchase(self):
+        purchase = {
+            "supplier_id": 1,
+            "purchase_date": "2026-12-15",
+            "total_amount": Decimal("35.00"),
+            "items": [
+                {
+                    "product_id": 10,
+                    "quantity": 2,
+                    "unit_cost": Decimal("10.00"),
+                    "subtotal": Decimal("20.00"),
+                },
+                {
+                    "product_id": 20,
+                    "quantity": 3,
+                    "unit_cost": Decimal("5.00"),
+                    "subtotal": Decimal("15.00"),
+                },
+            ],
+        }
+        self.service.create_purchase.return_value = purchase
+        self.service.inventory.stock_in.side_effect = [
+            Decimal("12.0000"),
+            RuntimeError("second stock update failed"),
+        ]
+
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "second stock update failed",
+        ):
+            self.service.save_purchase(
+                1,
+                "2026-12-15",
+                [
+                    {"product_id": 10, "quantity": 2, "unit_cost": "10.00"},
+                    {"product_id": 20, "quantity": 3, "unit_cost": "5.00"},
+                ],
+            )
+
+        self.service.db.start_transaction.assert_called_once_with()
+        self.service.db.rollback.assert_called_once_with()
+        self.service.db.commit.assert_not_called()
+        self.assertEqual(
+            self.service.repository.create_purchase_item.call_count,
+            2,
+        )
+        self.assertEqual(
+            self.service.inventory.stock_in.call_count,
+            2,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
