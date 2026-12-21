@@ -736,6 +736,521 @@ def validate_product_inventory_unit_migration(database):
             "not updated; inspect the database manually."
         )
 
+def check_purchase_commercial_snapshot_preflight(database):
+    """Reject existing or partial migration-009 schema objects."""
+    sql = """
+        SELECT
+            (SELECT COUNT(*)
+             FROM INFORMATION_SCHEMA.TABLES
+             WHERE TABLE_SCHEMA = DATABASE()
+               AND TABLE_NAME IN (
+                   'purchase_item_offer_snapshots',
+                   'purchase_item_package_snapshots',
+                   'purchase_item_package_content_snapshots',
+                   'purchase_financial_components',
+                   'purchase_financial_component_allocations'
+               )
+            ) AS existing_tables,
+
+            (SELECT COUNT(*)
+             FROM INFORMATION_SCHEMA.COLUMNS
+             WHERE TABLE_SCHEMA = DATABASE()
+               AND (
+                   (TABLE_NAME = 'purchases' AND COLUMN_NAME IN (
+                       'supplier_name_snapshot',
+                       'currency_code',
+                       'purchase_workflow_type'
+                   ))
+                   OR
+                   (TABLE_NAME = 'purchase_items' AND COLUMN_NAME IN (
+                       'purchase_workflow_type',
+                       'variant_id',
+                       'supplier_offer_id',
+                       'package_specification_id',
+                       'ordered_package_count',
+                       'invoice_line_amount',
+                       'price_basis',
+                       'product_sku_snapshot',
+                       'product_name_snapshot',
+                       'selected_package_snapshot_version',
+                       'variant_name_snapshot',
+                       'variant_sku_snapshot',
+                       'variant_barcode_snapshot',
+                       'variant_brand_id_snapshot',
+                       'variant_brand_name_snapshot',
+                       'variant_content_quantity_snapshot',
+                       'variant_content_unit_id_snapshot',
+                       'variant_content_unit_name_snapshot',
+                       'variant_content_unit_code_snapshot',
+                       'variant_content_unit_type_snapshot'
+                   ))
+               )
+            ) AS existing_columns,
+
+            (SELECT COUNT(*)
+             FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS
+             WHERE CONSTRAINT_SCHEMA = DATABASE()
+               AND CONSTRAINT_NAME IN (
+                   'chk_purchases_workflow_type',
+                   'chk_purchase_items_workflow_type',
+                   'uq_purchase_offer_snapshot_item',
+                   'fk_purchase_offer_snapshot_item',
+                   'chk_purchase_offer_snapshot_price',
+                   'chk_purchase_offer_snapshot_moq',
+                   'uq_purchase_package_snapshot_version',
+                   'uq_purchase_package_snapshot_owner',
+                   'fk_purchase_package_snapshot_item',
+                   'chk_purchase_package_snapshot_version',
+                   'uq_package_content_snapshot_owner',
+                   'uq_package_content_snapshot_sequence',
+                   'fk_package_content_snapshot_package',
+                   'fk_package_content_snapshot_parent',
+                   'chk_package_content_snapshot_quantity',
+                   'chk_package_content_snapshot_ordering',
+                   'fk_purchase_item_selected_package_snapshot',
+                   'uq_purchase_items_id_purchase',
+                   'uq_purchase_financial_component_owner',
+                   'uq_purchase_financial_header_sequence',
+                   'uq_purchase_financial_line_sequence',
+                   'fk_purchase_financial_component_purchase',
+                   'fk_purchase_financial_component_item',
+                   'chk_purchase_financial_component_level',
+                   'chk_purchase_financial_component_sequence',
+                   'chk_purchase_financial_component_type',
+                   'chk_purchase_financial_component_method',
+                   'chk_purchase_financial_component_rate',
+                   'chk_purchase_financial_component_amount',
+                   'chk_purchase_financial_component_taxable_basis',
+                   'uq_purchase_component_allocation_line',
+                   'fk_purchase_allocation_component',
+                   'fk_purchase_allocation_item',
+                   'chk_purchase_allocation_amount',
+                   'chk_purchase_allocation_basis_amount'
+               )
+            ) AS existing_constraints
+    """
+
+    result = run_mysql(database, sql)
+
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Migration 009 preflight inspection failed: "
+            + result.stderr.strip()
+        )
+
+    values = result.stdout.strip().split("\t")
+    if len(values) != 3:
+        raise RuntimeError(
+            "Migration 009 preflight returned an unexpected result."
+        )
+
+    try:
+        existing_tables, existing_columns, existing_constraints = map(
+            int, values
+        )
+    except ValueError as exc:
+        raise RuntimeError(
+            "Migration 009 preflight returned invalid counts."
+        ) from exc
+
+    if existing_tables or existing_columns or existing_constraints:
+        raise RuntimeError(
+            "Migration 009 schema objects already exist. "
+            "Expected no migration-009 objects before DDL. "
+            "Inspect the database manually before retrying."
+        )
+
+def validate_purchase_commercial_snapshot_migration(database):
+    """Verify the complete migration 009 schema before recording history."""
+    sql = """
+        SELECT
+            (SELECT COUNT(*)
+             FROM INFORMATION_SCHEMA.TABLES
+             WHERE TABLE_SCHEMA = DATABASE()
+               AND TABLE_TYPE = 'BASE TABLE'
+               AND TABLE_NAME IN (
+                   'purchase_item_offer_snapshots',
+                   'purchase_item_package_snapshots',
+                   'purchase_item_package_content_snapshots',
+                   'purchase_financial_components',
+                   'purchase_financial_component_allocations'
+               )
+            ) AS valid_tables,
+
+            (SELECT COUNT(*)
+             FROM (
+                 SELECT 'purchases' AS table_name,
+                        'supplier_name_snapshot' AS column_name,
+                        'varchar(150)' AS column_type,
+                        'YES' AS nullable, NULL AS default_value
+                 UNION ALL SELECT 'purchases', 'currency_code',
+                        'char(3)', 'YES', NULL
+                 UNION ALL SELECT 'purchases', 'purchase_workflow_type',
+                        'varchar(20)', 'NO', 'LEGACY'
+                 UNION ALL SELECT 'purchase_items', 'purchase_workflow_type',
+                        'varchar(20)', 'NO', 'LEGACY'
+                 UNION ALL SELECT 'purchase_items', 'variant_id',
+                        'int unsigned', 'YES', NULL
+                 UNION ALL SELECT 'purchase_items', 'supplier_offer_id',
+                        'int unsigned', 'YES', NULL
+                 UNION ALL SELECT 'purchase_items', 'package_specification_id',
+                        'int unsigned', 'YES', NULL
+                 UNION ALL SELECT 'purchase_items', 'ordered_package_count',
+                        'decimal(14,4)', 'YES', NULL
+                 UNION ALL SELECT 'purchase_items', 'invoice_line_amount',
+                        'decimal(12,2)', 'YES', NULL
+                 UNION ALL SELECT 'purchase_items', 'price_basis',
+                        'varchar(40)', 'YES', NULL
+                 UNION ALL SELECT 'purchase_items', 'product_sku_snapshot',
+                        'varchar(100)', 'YES', NULL
+                 UNION ALL SELECT 'purchase_items', 'product_name_snapshot',
+                        'varchar(150)', 'YES', NULL
+                 UNION ALL SELECT 'purchase_items',
+                        'selected_package_snapshot_version',
+                        'int unsigned', 'YES', NULL
+                 UNION ALL SELECT 'purchase_items', 'variant_name_snapshot',
+                        'varchar(150)', 'YES', NULL
+                 UNION ALL SELECT 'purchase_items', 'variant_sku_snapshot',
+                        'varchar(50)', 'YES', NULL
+                 UNION ALL SELECT 'purchase_items', 'variant_barcode_snapshot',
+                        'varchar(100)', 'YES', NULL
+                 UNION ALL SELECT 'purchase_items', 'variant_brand_id_snapshot',
+                        'int unsigned', 'YES', NULL
+                 UNION ALL SELECT 'purchase_items', 'variant_brand_name_snapshot',
+                        'varchar(150)', 'YES', NULL
+                 UNION ALL SELECT 'purchase_items',
+                        'variant_content_quantity_snapshot',
+                        'decimal(14,4)', 'YES', NULL
+                 UNION ALL SELECT 'purchase_items',
+                        'variant_content_unit_id_snapshot',
+                        'int unsigned', 'YES', NULL
+                 UNION ALL SELECT 'purchase_items',
+                        'variant_content_unit_name_snapshot',
+                        'varchar(100)', 'YES', NULL
+                 UNION ALL SELECT 'purchase_items',
+                        'variant_content_unit_code_snapshot',
+                        'varchar(30)', 'YES', NULL
+                 UNION ALL SELECT 'purchase_items',
+                        'variant_content_unit_type_snapshot',
+                        'varchar(30)', 'YES', NULL
+             ) expected
+             JOIN INFORMATION_SCHEMA.COLUMNS actual
+               ON actual.TABLE_SCHEMA = DATABASE()
+              AND actual.TABLE_NAME = expected.table_name
+              AND actual.COLUMN_NAME = expected.column_name
+              AND LOWER(actual.COLUMN_TYPE) = expected.column_type
+              AND actual.IS_NULLABLE = expected.nullable
+              AND actual.COLUMN_DEFAULT <=> expected.default_value
+            ) AS valid_columns,
+
+            (SELECT COUNT(*)
+             FROM (
+                 SELECT
+                     'purchase_item_package_content_snapshots'
+                         AS table_name,
+                     'parent_scope_id' AS column_name,
+                     'int unsigned' AS column_type,
+                     'coalesce(parent_snapshot_id,0)' AS expression
+                 UNION ALL SELECT
+                     'purchase_financial_components',
+                     'header_sequence_scope',
+                     'int unsigned',
+                     'case when purchase_item_id is null then component_sequence else null end'
+                 UNION ALL SELECT
+                     'purchase_financial_components',
+                     'line_sequence_scope',
+                     'int unsigned',
+                     'case when purchase_item_id is not null then purchase_item_id else null end'
+             ) expected
+             JOIN INFORMATION_SCHEMA.COLUMNS actual
+               ON actual.TABLE_SCHEMA = DATABASE()
+              AND actual.TABLE_NAME = expected.table_name
+              AND actual.COLUMN_NAME = expected.column_name
+              AND LOWER(actual.COLUMN_TYPE) = expected.column_type
+              AND actual.EXTRA LIKE '%STORED GENERATED%'
+              AND LOWER(REPLACE(REPLACE(
+                  actual.GENERATION_EXPRESSION, ' ', ''), '`', '')) =
+                  LOWER(REPLACE(REPLACE(
+                  expected.expression, ' ', ''), '`', ''))
+            ) AS valid_generated_columns,
+
+            (SELECT COUNT(*)
+             FROM (
+                 SELECT
+                     'purchase_item_offer_snapshots' AS table_name,
+                     'PRIMARY' AS index_name,
+                     1 AS expected_columns,
+                     'id' AS col1, NULL AS col2, NULL AS col3
+                 UNION ALL SELECT
+                     'purchase_item_package_snapshots',
+                     'PRIMARY', 1, 'id', NULL, NULL
+                 UNION ALL SELECT
+                     'purchase_item_package_content_snapshots',
+                     'PRIMARY', 1, 'id', NULL, NULL
+                 UNION ALL SELECT
+                     'purchase_financial_components',
+                     'PRIMARY', 1, 'id', NULL, NULL
+                 UNION ALL SELECT
+                     'purchase_financial_component_allocations',
+                     'PRIMARY', 1, 'id', NULL, NULL
+                 UNION ALL SELECT
+                     'purchase_item_offer_snapshots',
+                     'uq_purchase_offer_snapshot_item',
+                     1, 'purchase_item_id', NULL, NULL
+                 UNION ALL SELECT
+                     'purchase_item_package_snapshots',
+                     'uq_purchase_package_snapshot_version',
+                     2, 'purchase_item_id', 'snapshot_version', NULL
+                 UNION ALL SELECT
+                     'purchase_item_package_snapshots',
+                     'uq_purchase_package_snapshot_owner',
+                     2, 'id', 'purchase_item_id', NULL
+                 UNION ALL SELECT
+                     'purchase_item_package_content_snapshots',
+                     'uq_package_content_snapshot_owner',
+                     2, 'id', 'package_snapshot_id', NULL
+                 UNION ALL SELECT
+                     'purchase_item_package_content_snapshots',
+                     'uq_package_content_snapshot_sequence',
+                     3, 'package_snapshot_id',
+                     'parent_scope_id', 'sequence_number'
+                 UNION ALL SELECT
+                     'purchase_items',
+                     'uq_purchase_items_id_purchase',
+                     2, 'id', 'purchase_id', NULL
+                 UNION ALL SELECT
+                     'purchase_financial_components',
+                     'uq_purchase_financial_component_owner',
+                     2, 'id', 'purchase_id', NULL
+                 UNION ALL SELECT
+                     'purchase_financial_components',
+                     'uq_purchase_financial_header_sequence',
+                     2, 'purchase_id', 'header_sequence_scope', NULL
+                 UNION ALL SELECT
+                     'purchase_financial_components',
+                     'uq_purchase_financial_line_sequence',
+                     3, 'purchase_id',
+                     'line_sequence_scope', 'component_sequence'
+                 UNION ALL SELECT
+                     'purchase_financial_component_allocations',
+                     'uq_purchase_component_allocation_line',
+                     2, 'financial_component_id', 'purchase_item_id', NULL
+             ) expected
+             JOIN INFORMATION_SCHEMA.STATISTICS actual
+               ON actual.TABLE_SCHEMA = DATABASE()
+              AND actual.TABLE_NAME = expected.table_name
+              AND actual.INDEX_NAME = expected.index_name
+              AND actual.NON_UNIQUE = 0
+             GROUP BY expected.table_name, expected.index_name,
+                      expected.expected_columns,
+                      expected.col1, expected.col2, expected.col3
+             HAVING COUNT(*) = expected.expected_columns
+                AND SUM(CASE
+                    WHEN actual.SEQ_IN_INDEX = 1
+                     AND actual.COLUMN_NAME = expected.col1 THEN 1
+                    WHEN actual.SEQ_IN_INDEX = 2
+                     AND actual.COLUMN_NAME = expected.col2 THEN 1
+                    WHEN actual.SEQ_IN_INDEX = 3
+                     AND actual.COLUMN_NAME = expected.col3 THEN 1
+                    ELSE 0
+                END) = expected.expected_columns
+            ) AS valid_keys,
+
+            (SELECT COUNT(*)
+             FROM (
+                 SELECT 'purchase_item_offer_snapshots' AS table_name,
+                     'fk_purchase_offer_snapshot_item' AS constraint_name,
+                     1 AS expected_columns, 1 AS ordinal_position,
+                     'purchase_item_id' AS column_name,
+                     'purchase_items' AS referenced_table,
+                     'id' AS referenced_column
+                 UNION ALL SELECT 'purchase_item_package_snapshots',
+                     'fk_purchase_package_snapshot_item',
+                     1, 1, 'purchase_item_id', 'purchase_items', 'id'
+                 UNION ALL SELECT
+                     'purchase_item_package_content_snapshots',
+                     'fk_package_content_snapshot_package',
+                     1, 1, 'package_snapshot_id',
+                     'purchase_item_package_snapshots', 'id'
+                 UNION ALL SELECT
+                     'purchase_item_package_content_snapshots',
+                     'fk_package_content_snapshot_parent',
+                     2, 1, 'parent_snapshot_id',
+                     'purchase_item_package_content_snapshots', 'id'
+                 UNION ALL SELECT
+                     'purchase_item_package_content_snapshots',
+                     'fk_package_content_snapshot_parent',
+                     2, 2, 'package_snapshot_id',
+                     'purchase_item_package_content_snapshots',
+                     'package_snapshot_id'
+                 UNION ALL SELECT 'purchase_items',
+                     'fk_purchase_item_selected_package_snapshot',
+                     2, 1, 'id',
+                     'purchase_item_package_snapshots', 'purchase_item_id'
+                 UNION ALL SELECT 'purchase_items',
+                     'fk_purchase_item_selected_package_snapshot',
+                     2, 2, 'selected_package_snapshot_version',
+                     'purchase_item_package_snapshots', 'snapshot_version'
+                 UNION ALL SELECT 'purchase_financial_components',
+                     'fk_purchase_financial_component_purchase',
+                     1, 1, 'purchase_id', 'purchases', 'id'
+                 UNION ALL SELECT 'purchase_financial_components',
+                     'fk_purchase_financial_component_item',
+                     2, 1, 'purchase_item_id', 'purchase_items', 'id'
+                 UNION ALL SELECT 'purchase_financial_components',
+                     'fk_purchase_financial_component_item',
+                     2, 2, 'purchase_id', 'purchase_items', 'purchase_id'
+                 UNION ALL SELECT
+                     'purchase_financial_component_allocations',
+                     'fk_purchase_allocation_component',
+                     2, 1, 'financial_component_id',
+                     'purchase_financial_components', 'id'
+                 UNION ALL SELECT
+                     'purchase_financial_component_allocations',
+                     'fk_purchase_allocation_component',
+                     2, 2, 'purchase_id',
+                     'purchase_financial_components', 'purchase_id'
+                 UNION ALL SELECT
+                     'purchase_financial_component_allocations',
+                     'fk_purchase_allocation_item',
+                     2, 1, 'purchase_item_id', 'purchase_items', 'id'
+                 UNION ALL SELECT
+                     'purchase_financial_component_allocations',
+                     'fk_purchase_allocation_item',
+                     2, 2, 'purchase_id', 'purchase_items', 'purchase_id'
+             ) expected
+             JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE actual
+               ON actual.CONSTRAINT_SCHEMA = DATABASE()
+              AND actual.TABLE_NAME = expected.table_name
+              AND actual.CONSTRAINT_NAME = expected.constraint_name
+              AND actual.ORDINAL_POSITION = expected.ordinal_position
+             JOIN INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS rules
+               ON rules.CONSTRAINT_SCHEMA = actual.CONSTRAINT_SCHEMA
+              AND rules.TABLE_NAME = actual.TABLE_NAME
+              AND rules.CONSTRAINT_NAME = actual.CONSTRAINT_NAME
+             GROUP BY expected.table_name, expected.constraint_name,
+                      expected.expected_columns
+             HAVING COUNT(*) = expected.expected_columns
+                AND (
+                    SELECT COUNT(*)
+                    FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE fk_actual
+                    WHERE fk_actual.CONSTRAINT_SCHEMA = DATABASE()
+                      AND fk_actual.TABLE_NAME = expected.table_name
+                      AND fk_actual.CONSTRAINT_NAME =
+                          expected.constraint_name
+                      AND fk_actual.REFERENCED_TABLE_NAME IS NOT NULL
+                ) = expected.expected_columns
+                AND SUM(CASE
+                    WHEN actual.COLUMN_NAME = expected.column_name
+                     AND actual.REFERENCED_TABLE_SCHEMA = DATABASE()
+                     AND actual.REFERENCED_TABLE_NAME =
+                         expected.referenced_table
+                     AND actual.REFERENCED_COLUMN_NAME =
+                         expected.referenced_column
+                     AND rules.UPDATE_RULE = 'CASCADE'
+                     AND rules.DELETE_RULE = 'RESTRICT'
+                    THEN 1 ELSE 0
+                END) = expected.expected_columns
+            ) AS valid_foreign_keys,
+
+            (SELECT COUNT(*)
+             FROM (
+                 SELECT 'purchases' AS table_name,
+                     'chk_purchases_workflow_type' AS constraint_name,
+                     'purchase_workflow_typein(''LEGACY'',''PACKAGE_AWARE'')'
+                         AS expression
+                 UNION ALL SELECT 'purchase_items',
+                     'chk_purchase_items_workflow_type',
+                     'purchase_workflow_typein(''LEGACY'',''PACKAGE_AWARE'')'
+                 UNION ALL SELECT 'purchase_item_offer_snapshots',
+                     'chk_purchase_offer_snapshot_price',
+                     'offer_price_snapshot>=0'
+                 UNION ALL SELECT 'purchase_item_offer_snapshots',
+                     'chk_purchase_offer_snapshot_moq',
+                     'offer_moq_snapshot>0'
+                 UNION ALL SELECT 'purchase_item_package_snapshots',
+                     'chk_purchase_package_snapshot_version',
+                     'snapshot_version>0'
+                 UNION ALL SELECT
+                     'purchase_item_package_content_snapshots',
+                     'chk_package_content_snapshot_quantity',
+                     'quantity>0'
+                 UNION ALL SELECT
+                     'purchase_item_package_content_snapshots',
+                     'chk_package_content_snapshot_ordering',
+                     '(sequencenumberisnullandorderingsourceisnull)or(sequencenumberisnotnullandorderingsource=''CAPTURE'')'
+                 UNION ALL SELECT 'purchase_financial_components',
+                     'chk_purchase_financial_component_level',
+                     '(component_level=''HEADER''andpurchase_item_idisnull)or(component_level=''LINE''andpurchase_item_idisnotnull)'
+                 UNION ALL SELECT 'purchase_financial_components',
+                     'chk_purchase_financial_component_sequence',
+                     'component_sequence>0'
+                 UNION ALL SELECT 'purchase_financial_components',
+                     'chk_purchase_financial_component_type',
+                     'component_typein(''DISCOUNT'',''CHARGE'',''TAX'')'
+                 UNION ALL SELECT 'purchase_financial_components',
+                     'chk_purchase_financial_component_method',
+                     'calculation_methodin(''FIXED'',''PERCENTAGE'')'
+                 UNION ALL SELECT 'purchase_financial_components',
+                     'chk_purchase_financial_component_rate',
+                     '(calculation_method=''FIXED''andrate_snapshotisnull)or(calculation_method=''PERCENTAGE''andrate_snapshotisnotnull)'
+                 UNION ALL SELECT 'purchase_financial_components',
+                     'chk_purchase_financial_component_amount',
+                     'amount>=0'
+                 UNION ALL SELECT 'purchase_financial_components',
+                     'chk_purchase_financial_component_taxable_basis',
+                     'taxable_basisisnullortaxable_basis>=0'
+                 UNION ALL SELECT
+                     'purchase_financial_component_allocations',
+                     'chk_purchase_allocation_amount',
+                     'allocated_amount>=0'
+                 UNION ALL SELECT
+                     'purchase_financial_component_allocations',
+                     'chk_purchase_allocation_basis_amount',
+                     'allocation_basis_amountisnullorallocation_basis_amount>=0'
+             ) expected
+             JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
+               ON tc.CONSTRAINT_SCHEMA = DATABASE()
+              AND tc.TABLE_NAME = expected.table_name
+              AND tc.CONSTRAINT_NAME = expected.constraint_name
+              AND tc.CONSTRAINT_TYPE = 'CHECK'
+             JOIN INFORMATION_SCHEMA.CHECK_CONSTRAINTS cc
+               ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA
+              AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
+             WHERE LOWER(REPLACE(REPLACE(
+                   cc.CHECK_CLAUSE, ' ', ''), '`', '')) =
+                   expected.expression
+            ) AS valid_check_constraints
+    """
+
+    result = run_mysql(database, sql)
+
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Migration 009 post-migration validation failed: "
+            + result.stderr.strip()
+        )
+
+    values = result.stdout.strip().split("\t")
+
+    if len(values) != 6:
+        raise RuntimeError(
+            "Migration 009 validation returned an unexpected result."
+        )
+
+    try:
+        actual = tuple(map(int, values))
+    except ValueError as exc:
+        raise RuntimeError(
+            "Migration 009 validation returned invalid counts."
+        ) from exc
+
+    if actual != (5, 24, 3, 15, 9, 16):
+        raise RuntimeError(
+            "Migration 009 schema validation failed. Migration history "
+            "must not be updated; inspect the database manually."
+        )
+
 def main():
     parser = argparse.ArgumentParser(
         description="Apply migrations to an isolated test database."
@@ -1074,6 +1589,11 @@ def main():
                     validate_product_inventory_unit_migration(database)
                 except RuntimeError as exc:
                     parser.error(str(exc))
+            elif version == "009_purchase_commercial_snapshots.sql":
+                try:
+                    validate_purchase_commercial_snapshot_migration(database)
+                except RuntimeError as exc:
+                    parser.error(str(exc))
 
         for version, expected_tables in migration_table_groups.items():
             if (
@@ -1130,6 +1650,8 @@ def main():
             check_nested_package_migration_preflight(database)
         elif version == "008_product_inventory_units.sql":
             check_product_inventory_unit_preflight(database)
+        elif version == "009_purchase_commercial_snapshots.sql":
+            check_purchase_commercial_snapshot_preflight(database)
 
         print(f"Applying: {version}")
         result = run_mysql(database, file=migration)
@@ -1147,6 +1669,8 @@ def main():
             validate_nested_package_migration(database)
         elif version == "008_product_inventory_units.sql":
             validate_product_inventory_unit_migration(database)
+        elif version == "009_purchase_commercial_snapshots.sql":
+            validate_purchase_commercial_snapshot_migration(database)
 
         # Record success only after the complete SQL file succeeds.
         result = run_mysql(

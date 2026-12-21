@@ -477,8 +477,18 @@ class TestMigrationRunner(unittest.TestCase):
             ),  # 008 post-migration validation
             MagicMock(returncode=0, stdout="", stderr=""),   # Record 008
             MagicMock(returncode=0, stdout="0", stderr=""),  # 009 not recorded
-            MagicMock(returncode=0, stdout="", stderr=""),   # Apply 009
-            MagicMock(returncode=0, stdout="", stderr=""),   # Record 009
+            MagicMock(
+                returncode=0,
+                stdout="0\t0\t0",
+                stderr="",
+            ),  # 009 preflight
+            MagicMock(returncode=0, stdout="", stderr=""),  # Apply 009
+            MagicMock(
+                returncode=0,
+                stdout="5\t24\t3\t15\t9\t16",
+                stderr="",
+            ),  # 009 postflight
+            MagicMock(returncode=0, stdout="", stderr=""),  # Record 009
         ]
 
         with patch(
@@ -617,6 +627,101 @@ class TestMigrationRunner(unittest.TestCase):
 
         final_call = run_mysql.call_args_list[-1]
         self.assertIn("INFORMATION_SCHEMA.COLUMNS", str(final_call))
+
+    @patch("database.migrate.run_mysql")
+    def test_does_not_record_009_when_postflight_validation_fails(
+        self, run_mysql
+    ):
+        run_mysql.side_effect = [
+            MagicMock(
+                returncode=0,
+                stdout=(
+                    "inventory_migration_test\t"
+                    "inventory_test_v043@localhost"
+                ),
+                stderr="",
+            ),
+            self.successful_schema_inspection(),
+            MagicMock(returncode=0, stdout="", stderr=""),  # History table
+            MagicMock(returncode=0, stdout="1", stderr=""),  # 001 recorded
+            MagicMock(returncode=0, stdout="0", stderr=""),  # 002 not recorded
+            MagicMock(returncode=0, stdout="", stderr=""),  # Apply 002
+            MagicMock(returncode=0, stdout="", stderr=""),  # Record 002
+            MagicMock(returncode=0, stdout="0", stderr=""),  # 003 not recorded
+            MagicMock(returncode=0, stdout="", stderr=""),  # Apply 003
+            MagicMock(returncode=0, stdout="", stderr=""),  # Record 003
+            MagicMock(returncode=0, stdout="0", stderr=""),  # 004 not recorded
+            MagicMock(returncode=0, stdout="", stderr=""),  # Apply 004
+            MagicMock(returncode=0, stdout="", stderr=""),  # Record 004
+            MagicMock(returncode=0, stdout="0", stderr=""),  # 005 not recorded
+            MagicMock(
+                returncode=0,
+                stdout="0\t0\t0\t0\t2",
+                stderr="",
+            ),  # 005 preflight
+            MagicMock(returncode=0, stdout="", stderr=""),  # Apply 005
+            MagicMock(
+                returncode=0,
+                stdout="1\t2\t2\t1\t1\t0",
+                stderr="",
+            ),  # 005 validation
+            MagicMock(returncode=0, stdout="", stderr=""),  # Record 005
+            MagicMock(returncode=0, stdout="0", stderr=""),  # 006 not recorded
+            MagicMock(returncode=0, stdout="", stderr=""),  # Apply 006
+            MagicMock(returncode=0, stdout="", stderr=""),  # Record 006
+            MagicMock(returncode=0, stdout="0", stderr=""),  # 007 not recorded
+            MagicMock(
+                returncode=0,
+                stdout="0\t0\t0",
+                stderr="",
+            ),  # 007 preflight
+            MagicMock(returncode=0, stdout="", stderr=""),  # Apply 007
+            MagicMock(
+                returncode=0,
+                stdout="1\t1\t1",
+                stderr="",
+            ),  # 007 validation
+            MagicMock(returncode=0, stdout="", stderr=""),  # Record 007
+            MagicMock(returncode=0, stdout="0", stderr=""),  # 008 not recorded
+            MagicMock(
+                returncode=0,
+                stdout="0\t1\t1\t0\t0",
+                stderr="",
+            ),  # 008 preflight
+            MagicMock(returncode=0, stdout="", stderr=""),  # Apply 008
+            MagicMock(
+                returncode=0,
+                stdout="1\t1\t1\t1\t1",
+                stderr="",
+            ),  # 008 postflight success
+            MagicMock(returncode=0, stdout="", stderr=""),  # Record 008
+            MagicMock(returncode=0, stdout="0", stderr=""),  # 009 not recorded
+            MagicMock(
+                returncode=0,
+                stdout="0\t0\t0",
+                stderr="",
+            ),  # 009 preflight
+            MagicMock(returncode=0, stdout="", stderr=""),  # Apply 009
+            MagicMock(
+                returncode=0,
+                stdout="5\t24\t3\t15\t9\t15",
+                stderr="",
+            ),  # 009 postflight failure: only 15 of 16 checks
+        ]
+
+        with patch(
+            "database.migrate.MIGRATIONS_DIR",
+            Path("database/migrations"),
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError, "schema validation failed"
+            ):
+                self.run_main()
+
+        self.assertEqual(run_mysql.call_count, 35)
+
+        final_call = run_mysql.call_args_list[-1]
+        self.assertIn("INFORMATION_SCHEMA.CHECK_CONSTRAINTS", str(final_call))
 
     @patch("database.migrate.run_mysql")
     def test_reports_migration_tracking_failure(self, run_mysql):
@@ -1245,6 +1350,136 @@ class TestRunMysqlDatabaseGuard(unittest.TestCase):
                 )
 
 
+class TestPurchaseCommercialSnapshotMigration(unittest.TestCase):
+    @patch("database.migrate.run_mysql")
+    def test_preflight_accepts_clean_schema(self, run_mysql):
+        run_mysql.return_value = MagicMock(
+            returncode=0,
+            stdout="0\t0\t0",
+            stderr="",
+        )
+
+        migrate.check_purchase_commercial_snapshot_preflight(
+            "inventory_migration_test"
+        )
+
+        run_mysql.assert_called_once()
+
+    def test_preflight_rejects_existing_schema_objects(self):
+        invalid_results = (
+            "1\t0\t0",
+            "0\t1\t0",
+            "0\t0\t1",
+            "1\t1\t1",
+        )
+
+        for output in invalid_results:
+            with self.subTest(output=output):
+                with patch(
+                    "database.migrate.run_mysql",
+                    return_value=MagicMock(
+                        returncode=0,
+                        stdout=output,
+                        stderr="",
+                    ),
+                ):
+                    with self.assertRaisesRegex(
+                        RuntimeError,
+                        "schema objects already exist",
+                    ):
+                        migrate.check_purchase_commercial_snapshot_preflight(
+                            "inventory_migration_test"
+                        )
+
+    @patch("database.migrate.run_mysql")
+    def test_preflight_rejects_inspection_failure(self, run_mysql):
+        run_mysql.return_value = MagicMock(
+            returncode=1,
+            stdout="",
+            stderr="inspection failed",
+        )
+
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "preflight inspection failed",
+        ):
+            migrate.check_purchase_commercial_snapshot_preflight(
+                "inventory_migration_test"
+            )
+
+    def test_preflight_rejects_unexpected_result_shape(self):
+        invalid_outputs = ("", "0\t0", "0\t0\t0\t0")
+
+        for output in invalid_outputs:
+            with self.subTest(output=output):
+                with patch(
+                    "database.migrate.run_mysql",
+                    return_value=MagicMock(
+                        returncode=0,
+                        stdout=output,
+                        stderr="",
+                    ),
+                ):
+                    with self.assertRaisesRegex(
+                        RuntimeError,
+                        "unexpected result",
+                    ):
+                        migrate.check_purchase_commercial_snapshot_preflight(
+                            "inventory_migration_test"
+                        )
+
+    @patch("database.migrate.run_mysql")
+    def test_preflight_rejects_non_integer_counts(self, run_mysql):
+        run_mysql.return_value = MagicMock(
+            returncode=0,
+            stdout="invalid\t0\t0",
+            stderr="",
+        )
+
+        with self.assertRaisesRegex(
+            RuntimeError, "preflight returned invalid counts"
+        ):
+            migrate.check_purchase_commercial_snapshot_preflight(
+                "inventory_migration_test"
+            )
+
+    @patch("database.migrate.run_mysql")
+    def test_postflight_queries_required_schema_metadata(self, run_mysql):
+        run_mysql.return_value = MagicMock(
+            returncode=0,
+            stdout="5\t24\t3\t15\t9\t16",
+            stderr="",
+        )
+
+        migrate.validate_purchase_commercial_snapshot_migration(
+            "inventory_migration_test"
+        )
+
+        sql = run_mysql.call_args.args[1]
+
+        self.assertIn("INFORMATION_SCHEMA.TABLES", sql)
+        self.assertIn("INFORMATION_SCHEMA.COLUMNS", sql)
+        self.assertIn("GENERATION_EXPRESSION", sql)
+        self.assertIn("INFORMATION_SCHEMA.KEY_COLUMN_USAGE", sql)
+        self.assertIn("INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS", sql)
+        self.assertIn("INFORMATION_SCHEMA.CHECK_CONSTRAINTS", sql)
+        self.assertIn("CHECK_CLAUSE", sql)
+        self.assertIn(
+            "(sequencenumberisnullandorderingsourceisnull)"
+            "or(sequencenumberisnotnullandorderingsource=''CAPTURE'')",
+            sql,
+        )
+        self.assertIn(
+            "(component_level=''HEADER''andpurchase_item_idisnull)"
+            "or(component_level=''LINE''andpurchase_item_idisnotnull)",
+            sql,
+        )
+        self.assertIn(
+            "(calculation_method=''FIXED''andrate_snapshotisnull)"
+            "or(calculation_method=''PERCENTAGE''andrate_snapshotisnotnull)",
+            sql,
+        )
+        self.assertIn("LOWER(actual.COLUMN_TYPE) = expected.column_type", sql)
 
 class TestProductInventoryUnitMigration(unittest.TestCase):
     @patch("database.migrate.run_mysql")
