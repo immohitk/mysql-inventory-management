@@ -130,6 +130,25 @@ The service must not assume that a package specification belongs exclusively to 
 
 A variant selection must not silently change the selected supplier offer or package specification.
 
+### 5.1 Duplicate Purchase-Line Validation
+
+Before persisting purchase lines, the service must check for duplicate purchase-line identities.
+
+Two lines are duplicates when all of the following match:
+
+- Supplier-offer identity.
+- Package-specification identity.
+- Product variant identity.
+
+Two absent variant identities are considered matching.
+
+The service must:
+
+- Reject duplicate purchase lines with a clear validation error.
+- Preserve the original line without modifying its package count.
+- Never silently merge duplicate lines.
+- Allow different variants as separate lines when other validation requirements are satisfied.
+
 ## 6. Quantity and Package Rules
 
 ### 6.1 Ordered Package Count
@@ -399,17 +418,18 @@ Recommended logical sequence:
 4. Validate product and offer identity.
 5. Validate package specification identity.
 6. Validate optional variant relationships.
-7. Validate offer eligibility and MOQ.
-8. Validate ordered and received quantities.
-9. Validate receipt condition and discrepancies.
-10. Validate package contents and receipt verification.
-11. Validate nested package calculations.
-12. Validate unit conversions.
-13. Establish resulting inventory quantities.
-14. Validate invoice amounts and price bases.
-15. Establish financial calculations where possible.
-16. Prepare historical transaction data.
-17. Persist the purchase and apply inventory updates.
+7. Reject duplicate purchase-line identities.
+8. Validate offer eligibility and MOQ.
+9. Validate ordered and received quantities.
+10. Validate receipt condition and discrepancies.
+11. Validate package contents and receipt verification.
+12. Validate nested package calculations.
+13. Validate unit conversions.
+14. Establish resulting inventory quantities.
+15. Validate invoice amounts and price bases.
+16. Establish financial calculations where possible.
+17. Prepare historical transaction data.
+18. Persist the purchase and apply inventory updates.
 
 The exact internal method structure may differ, but the service must preserve these validation dependencies.
 
@@ -514,6 +534,9 @@ The service-rules milestone is acceptable when the design establishes all of the
 - [ ] Offer supplier and product must match the purchase line.
 - [ ] Package specification must match the selected offer.
 - [ ] Optional variant must belong to the selected product.
+- [ ] Duplicate purchase-line identities are rejected.
+- [ ] Matching absent variant identities are treated as duplicates.
+- [ ] Duplicate lines are never automatically merged.
 - [ ] Offer eligibility accounts for approval evidence and changed terms.
 - [ ] MOQ uses the correct package quantity basis.
 - [ ] Ordered and received package counts remain separate.

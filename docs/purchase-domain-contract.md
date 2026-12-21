@@ -68,6 +68,22 @@ A package specification must not be assumed to belong exclusively to one variant
 
 The system must not silently substitute another offer, package specification, product or variant.
 
+### 3.2 Duplicate Purchase-Line Identity
+
+A purchase must not contain two purchase lines with the same combination of:
+
+- Supplier-offer identity.
+- Package-specification identity.
+- Product variant identity, where applicable.
+
+Two lines with the same supplier offer and package specification, and with no variant selected on either line, are also duplicates.
+
+A duplicate purchase line must be rejected with a clear validation error.
+
+The service must not automatically merge duplicate lines or combine their ordered package counts.
+
+Different product variants may be represented as separate purchase lines when all other identity and validation requirements are satisfied.
+
 ## 4. Ordered and Received Package Quantities
 
 Ordered and received quantities are separate domain values.
