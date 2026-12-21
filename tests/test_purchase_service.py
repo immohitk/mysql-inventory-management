@@ -1,7 +1,7 @@
 
 import unittest
 from decimal import Decimal
-from unittest.mock import MagicMock, call
+from unittest.mock import MagicMock, call, patch
 
 from app.services.purchase_service import PurchaseService
 
@@ -256,6 +256,45 @@ class TestPurchaseServiceIntegerValidation(unittest.TestCase):
                     "Quantity must be a positive integer",
                 ):
                     self.service._validate_quantity(value)
+
+class TestPurchaseServiceInitialization(unittest.TestCase):
+
+    @patch("app.services.purchase_service.InventoryService")
+    @patch("app.services.purchase_service.PurchaseRepository")
+    def test_injected_database_is_shared(self, repository_class, inventory_class):
+        db = MagicMock()
+
+        service = PurchaseService(db=db)
+
+        self.assertIs(service.db, db)
+        self.assertFalse(service._owns_connection)
+
+        repository_class.assert_called_once_with(db)
+        inventory_class.assert_called_once_with(db)
+
+        service.close()
+        db.close.assert_not_called()
+
+    @patch("app.services.purchase_service.DatabaseConnection")
+    @patch("app.services.purchase_service.InventoryService")
+    @patch("app.services.purchase_service.PurchaseRepository")
+    def test_service_closes_database_it_owns(
+        self,
+        repository_class,
+        inventory_class,
+        database_class,
+    ):
+        db = MagicMock()
+        database_class.return_value = db
+
+        service = PurchaseService()
+
+        self.assertIs(service.db, db)
+        self.assertTrue(service._owns_connection)
+
+        service.close()
+
+        db.close.assert_called_once_with()
 
 
 if __name__ == "__main__":

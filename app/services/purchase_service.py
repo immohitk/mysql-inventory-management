@@ -8,8 +8,10 @@ from app.services.inventory_service import InventoryService
 class PurchaseService:
     """Business logic for purchase creation and calculation."""
 
-    def __init__(self):
-        self.db = DatabaseConnection()
+    def __init__(self, db=None):
+        self.db = db if db is not None else DatabaseConnection()
+        self._owns_connection = db is None
+
         self.repository = PurchaseRepository(self.db)
         self.inventory = InventoryService(self.db)
 
@@ -191,6 +193,6 @@ class PurchaseService:
             raise
 
     def close(self):
-        """Close database connections."""
-        self.repository.close()
-        self.db.close()
+        """Close the database connection only when owned by this service."""
+        if self._owns_connection:
+            self.db.close()
