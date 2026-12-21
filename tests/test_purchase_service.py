@@ -221,6 +221,42 @@ class TestPurchaseServiceTransaction(unittest.TestCase):
             2,
         )
 
+class TestPurchaseServiceIntegerValidation(unittest.TestCase):
+    def setUp(self):
+        self.service = PurchaseService.__new__(PurchaseService)
+        self.service.db = MagicMock()
+
+    def test_supplier_id_rejects_booleans_without_querying_database(self):
+        for value in (True, False):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    "Supplier ID must be a positive integer",
+                ):
+                    self.service._validate_supplier(value)
+
+        self.service.db.execute.assert_not_called()
+
+    def test_product_id_rejects_booleans_without_querying_database(self):
+        for value in (True, False):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    "Product ID must be a positive integer",
+                ):
+                    self.service._validate_product(value)
+
+        self.service.db.execute.assert_not_called()
+
+    def test_quantity_rejects_booleans(self):
+        for value in (True, False):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    "Quantity must be a positive integer",
+                ):
+                    self.service._validate_quantity(value)
+
 
 if __name__ == "__main__":
     unittest.main()
