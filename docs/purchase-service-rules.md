@@ -156,6 +156,8 @@ The service must:
 - Represents the physical package quantity ordered.
 - Must be positive.
 - Must respect the package type's fractional-count rules.
+- Fractional ordered package counts must follow explicitly defined
+  package-ordering rules and must not be inferred from receipt rules.
 - Must be evaluated against MOQ using the same package basis.
 
 ### 6.2 Received Package Count
