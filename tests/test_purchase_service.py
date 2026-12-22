@@ -259,9 +259,15 @@ class TestPurchaseServiceIntegerValidation(unittest.TestCase):
 
 class TestPurchaseServiceInitialization(unittest.TestCase):
 
+    @patch("app.services.purchase_service.SupplierOfferService")
     @patch("app.services.purchase_service.InventoryService")
     @patch("app.services.purchase_service.PurchaseRepository")
-    def test_injected_database_is_shared(self, repository_class, inventory_class):
+    def test_injected_database_is_shared(
+        self,
+        repository_class,
+        inventory_class,
+        supplier_offer_class,
+    ):
         db = MagicMock()
 
         service = PurchaseService(db=db)
@@ -271,10 +277,12 @@ class TestPurchaseServiceInitialization(unittest.TestCase):
 
         repository_class.assert_called_once_with(db)
         inventory_class.assert_called_once_with(db)
+        supplier_offer_class.assert_called_once_with(db)
 
         service.close()
         db.close.assert_not_called()
 
+    @patch("app.services.purchase_service.SupplierOfferService")
     @patch("app.services.purchase_service.DatabaseConnection")
     @patch("app.services.purchase_service.InventoryService")
     @patch("app.services.purchase_service.PurchaseRepository")
@@ -283,6 +291,7 @@ class TestPurchaseServiceInitialization(unittest.TestCase):
         repository_class,
         inventory_class,
         database_class,
+        supplier_offer_class,
     ):
         db = MagicMock()
         database_class.return_value = db
@@ -291,10 +300,134 @@ class TestPurchaseServiceInitialization(unittest.TestCase):
 
         self.assertIs(service.db, db)
         self.assertTrue(service._owns_connection)
+        supplier_offer_class.assert_called_once_with(db)
 
         service.close()
 
         db.close.assert_called_once_with()
+
+class TestSupplierOfferValidation(unittest.TestCase):
+
+    def setUp(self):
+        self.service = PurchaseService.__new__(PurchaseService)
+        self.service.supplier_offers = MagicMock()
+
+        self.valid_offer = (
+            101,  # offer ID
+            1,    # supplier ID
+            10,   # product ID
+            20,   # package specification ID
+            Decimal("1.0000"),
+            Decimal("12.50"),
+            1,    # active
+            None,
+            None,
+        )
+
+        self.service.supplier_offers.get_offer.return_value = (
+            self.valid_offer
+        )
+
+    def _validate(self, **overrides):
+        values = {
+            "supplier_offer_id": 101,
+            "supplier_id": 1,
+            "product_id": 10,
+            "package_specification_id": 20,
+        }
+        values.update(overrides)
+
+        return self.service._validate_supplier_offer(**values)
+
+    def test_valid_offer_is_returned(self):
+        result = self._validate()
+
+        self.assertEqual(result, self.valid_offer)
+        self.service.supplier_offers.get_offer.assert_called_once_with(101)
+
+    def test_missing_offer_is_rejected(self):
+        self.service.supplier_offers.get_offer.return_value = None
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "Supplier offer does not exist",
+        ):
+            self._validate()
+
+    def test_supplier_mismatch_is_rejected(self):
+        with self.assertRaisesRegex(
+            ValueError,
+            "does not belong to the selected supplier",
+        ):
+            self._validate(supplier_id=2)
+
+    def test_product_mismatch_is_rejected(self):
+        with self.assertRaisesRegex(
+            ValueError,
+            "does not belong to the selected product",
+        ):
+            self._validate(product_id=11)
+
+    def test_package_specification_mismatch_is_rejected(self):
+        with self.assertRaisesRegex(
+            ValueError,
+            "does not match the selected package specification",
+        ):
+            self._validate(package_specification_id=21)
+
+    def test_inactive_offer_is_rejected(self):
+        inactive_offer = list(self.valid_offer)
+        inactive_offer[6] = 0
+
+        self.service.supplier_offers.get_offer.return_value = (
+            tuple(inactive_offer)
+        )
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "Supplier offer is inactive",
+        ):
+            self._validate()
+
+    def test_boolean_identifiers_are_rejected_without_lookup(self):
+        identifiers = (
+            "supplier_offer_id",
+            "supplier_id",
+            "product_id",
+            "package_specification_id",
+        )
+
+        for identifier in identifiers:
+            with self.subTest(identifier=identifier):
+                self.service.supplier_offers.get_offer.reset_mock()
+
+                with self.assertRaisesRegex(
+                    ValueError,
+                    "must be a positive integer",
+                ):
+                    self._validate(**{identifier: True})
+
+                self.service.supplier_offers.get_offer.assert_not_called()
+
+    def test_non_positive_identifiers_are_rejected_without_lookup(self):
+        identifiers = (
+            "supplier_offer_id",
+            "supplier_id",
+            "product_id",
+            "package_specification_id",
+        )
+
+        for identifier in identifiers:
+            with self.subTest(identifier=identifier):
+                self.service.supplier_offers.get_offer.reset_mock()
+
+                with self.assertRaisesRegex(
+                    ValueError,
+                    "must be a positive integer",
+                ):
+                    self._validate(**{identifier: 0})
+
+                self.service.supplier_offers.get_offer.assert_not_called()
 
 
 if __name__ == "__main__":

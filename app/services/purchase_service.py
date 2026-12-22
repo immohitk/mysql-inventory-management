@@ -3,6 +3,7 @@ from decimal import Decimal
 from app.db.connection import DatabaseConnection
 from app.db.purchase_repository import PurchaseRepository
 from app.services.inventory_service import InventoryService
+from app.services.supplier_offer_service import SupplierOfferService
 
 
 class PurchaseService:
@@ -14,6 +15,7 @@ class PurchaseService:
 
         self.repository = PurchaseRepository(self.db)
         self.inventory = InventoryService(self.db)
+        self.supplier_offers = SupplierOfferService(self.db)
 
     def _validate_supplier(self, supplier_id):
         """Validate that the supplier exists."""
@@ -52,6 +54,57 @@ class PurchaseService:
 
         if product is None:
             raise ValueError("Product does not exist.")
+
+    def _validate_supplier_offer(
+        self,
+        supplier_offer_id,
+        supplier_id,
+        product_id,
+        package_specification_id,
+    ):
+        """Validate supplier-offer identity and active status."""
+
+        identifiers = {
+            "Supplier offer ID": supplier_offer_id,
+            "Supplier ID": supplier_id,
+            "Product ID": product_id,
+            "Package specification ID": package_specification_id,
+        }
+
+        for label, value in identifiers.items():
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int)
+                or value <= 0
+            ):
+                raise ValueError(
+                    f"{label} must be a positive integer."
+                )
+
+        offer = self.supplier_offers.get_offer(supplier_offer_id)
+
+        if offer is None:
+            raise ValueError("Supplier offer does not exist.")
+
+        if offer[1] != supplier_id:
+            raise ValueError(
+                "Supplier offer does not belong to the selected supplier."
+            )
+
+        if offer[2] != product_id:
+            raise ValueError(
+                "Supplier offer does not belong to the selected product."
+            )
+
+        if offer[3] != package_specification_id:
+            raise ValueError(
+                "Supplier offer does not match the selected package specification."
+            )
+
+        if not offer[6]:
+            raise ValueError("Supplier offer is inactive.")
+
+        return offer
 
     def _validate_quantity(self, quantity):
         """Validate purchase quantity."""
