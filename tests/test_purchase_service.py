@@ -429,6 +429,124 @@ class TestSupplierOfferValidation(unittest.TestCase):
 
                 self.service.supplier_offers.get_offer.assert_not_called()
 
+    def test_duplicate_offer_package_and_variant_are_rejected(self):
+        items = [
+            {
+                "supplier_offer_id": 101,
+                "package_specification_id": 20,
+                "variant_id": 5,
+            },
+            {
+                "supplier_offer_id": 101,
+                "package_specification_id": 20,
+                "variant_id": 5,
+            },
+        ]
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "Duplicate purchase line detected",
+        ):
+            self.service._validate_duplicate_purchase_lines(items)
+
+    def test_duplicate_lines_without_variant_are_rejected(self):
+        items = [
+            {
+                "supplier_offer_id": 101,
+                "package_specification_id": 20,
+                "variant_id": None,
+            },
+            {
+                "supplier_offer_id": 101,
+                "package_specification_id": 20,
+                "variant_id": None,
+            },
+        ]
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "Duplicate purchase line detected",
+        ):
+            self.service._validate_duplicate_purchase_lines(items)
+
+    def test_different_variants_are_allowed(self):
+        items = [
+            {
+                "supplier_offer_id": 101,
+                "package_specification_id": 20,
+                "variant_id": 5,
+            },
+            {
+                "supplier_offer_id": 101,
+                "package_specification_id": 20,
+                "variant_id": 6,
+            },
+        ]
+
+        self.service._validate_duplicate_purchase_lines(items)
+
+    def test_different_offers_are_allowed(self):
+        items = [
+            {
+                "supplier_offer_id": 101,
+                "package_specification_id": 20,
+                "variant_id": None,
+            },
+            {
+                "supplier_offer_id": 102,
+                "package_specification_id": 20,
+                "variant_id": None,
+            },
+        ]
+
+        self.service._validate_duplicate_purchase_lines(items)
+
+    def test_different_package_specifications_are_allowed(self):
+        items = [
+            {
+                "supplier_offer_id": 101,
+                "package_specification_id": 20,
+                "variant_id": None,
+            },
+            {
+                "supplier_offer_id": 101,
+                "package_specification_id": 21,
+                "variant_id": None,
+            },
+        ]
+
+        self.service._validate_duplicate_purchase_lines(items)
+
+    def test_invalid_variant_id_is_rejected(self):
+        invalid_variant_ids = (True, 0, -1, "5")
+
+        for variant_id in invalid_variant_ids:
+            with self.subTest(variant_id=variant_id):
+                items = [
+                    {
+                        "supplier_offer_id": 101,
+                        "package_specification_id": 20,
+                        "variant_id": variant_id,
+                    }
+                ]
+
+                with self.assertRaisesRegex(
+                    ValueError,
+                    "Variant ID must be a positive integer",
+                ):
+                    self.service._validate_duplicate_purchase_lines(
+                        items
+                    )
+
+    def test_invalid_purchase_line_is_rejected(self):
+        with self.assertRaisesRegex(
+            ValueError,
+            "Each purchase item must be a dictionary",
+        ):
+            self.service._validate_duplicate_purchase_lines(
+                ["invalid"]
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

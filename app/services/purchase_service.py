@@ -106,6 +106,60 @@ class PurchaseService:
 
         return offer
 
+    def _validate_duplicate_purchase_lines(self, items):
+        """Reject purchase lines with duplicate domain identities."""
+
+        seen_identities = set()
+
+        for item in items:
+            if not isinstance(item, dict):
+                raise ValueError(
+                    "Each purchase item must be a dictionary."
+                )
+
+            supplier_offer_id = item.get("supplier_offer_id")
+            package_specification_id = item.get(
+                "package_specification_id"
+            )
+            variant_id = item.get("variant_id")
+
+            identifiers = {
+                "Supplier offer ID": supplier_offer_id,
+                "Package specification ID": package_specification_id,
+            }
+
+            for label, value in identifiers.items():
+                if (
+                    isinstance(value, bool)
+                    or not isinstance(value, int)
+                    or value <= 0
+                ):
+                    raise ValueError(
+                        f"{label} must be a positive integer."
+                    )
+
+            if variant_id is not None and (
+                isinstance(variant_id, bool)
+                or not isinstance(variant_id, int)
+                or variant_id <= 0
+            ):
+                raise ValueError(
+                    "Variant ID must be a positive integer when supplied."
+                )
+
+            identity = (
+                supplier_offer_id,
+                package_specification_id,
+                variant_id,
+            )
+
+            if identity in seen_identities:
+                raise ValueError(
+                    "Duplicate purchase line detected."
+                )
+
+            seen_identities.add(identity)
+
     def _validate_quantity(self, quantity):
         """Validate purchase quantity."""
         if (
