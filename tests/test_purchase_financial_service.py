@@ -193,9 +193,9 @@ class TestPurchaseFinancialService(unittest.TestCase):
             },
         )
 
-    def test_round_money_accepts_negative_value_within_range(self):
-        result = self.service.round_money(Decimal("-999999999999.99"))
-        self.assertEqual(result, Decimal("-999999999999.99"))
+    def test_round_money_accepts_minimum_negative_storage_value(self):
+        result = self.service.round_money(Decimal("-9999999999.99"))
+        self.assertEqual(result, Decimal("-9999999999.99"))
 
 
     def test_round_money_rejects_negative_value_outside_range(self):
@@ -206,6 +206,10 @@ class TestPurchaseFinancialService(unittest.TestCase):
     def test_round_money_rejects_positive_value_outside_range(self):
         with self.assertRaises(ValueError):
             self.service.round_money(Decimal("1000000000000.00"))
+
+    def test_round_money_rejects_value_that_rounds_beyond_storage_limit(self):
+        with self.assertRaises(ValueError):
+            self.service.round_money(Decimal("9999999999.995"))
 
     def test_calculations_are_independent_of_global_decimal_precision(self):
         original_precision = getcontext().prec
@@ -240,6 +244,59 @@ class TestPurchaseFinancialService(unittest.TestCase):
                     2: Decimal("6.67"),
                 },
             )
+
+            header_discounts = service.calculate_header_discounts(
+                [
+                    {"line_id": 1, "net_amount": Decimal("100.00")},
+                    {"line_id": 2, "net_amount": Decimal("200.00")},
+                ],
+                [
+                    {"type": "fixed", "value": Decimal("10.00")},
+                    {"type": "fixed", "value": Decimal("20.00")},
+                ],
+            )
+            self.assertEqual(
+                header_discounts["total_discount"],
+                Decimal("30.00"),
+            )
+
+            header_charges = service.calculate_header_charges(
+                [
+                    {"line_id": 1, "net_amount": Decimal("100.00")},
+                    {"line_id": 2, "net_amount": Decimal("200.00")},
+                ],
+                [
+                    {"type": "freight", "amount": Decimal("10.00")},
+                    {"type": "handling", "amount": Decimal("20.00")},
+                ],
+            )
+            self.assertEqual(
+                header_charges["total_charges"],
+                Decimal("30.00"),
+            )
+
+            line_taxes = service.calculate_line_taxes([
+                {
+                    "line_id": 1,
+                    "taxes": [
+                        {
+                            "taxable_basis": "100.00",
+                            "tax_type": "fixed",
+                            "value": "10.00",
+                        },
+                        {
+                            "taxable_basis": "100.00",
+                            "tax_type": "fixed",
+                            "value": "20.00",
+                        },
+                    ],
+                }
+            ])
+            self.assertEqual(
+                line_taxes["total_tax"],
+                Decimal("30.00"),
+            )
+
         finally:
             getcontext().prec = original_precision
 
@@ -606,6 +663,19 @@ class TestPurchaseFinancialService(unittest.TestCase):
                 ]
             )
 
+    def test_rejects_header_discount_aggregate_overflow(self):
+        with self.assertRaises(ValueError):
+            self.service.calculate_header_discounts(
+                [
+                    {"line_id": 1, "net_amount": Decimal("6000000000.00")},
+                    {"line_id": 2, "net_amount": Decimal("6000000000.00")},
+                ],
+                [
+                    {"type": "fixed", "value": Decimal("6000000000.00")},
+                    {"type": "fixed", "value": Decimal("6000000000.00")},
+                ],
+            )
+
     def test_header_freight_allocation(self):
         result = self.service.calculate_header_charges(
             [
@@ -658,6 +728,19 @@ class TestPurchaseFinancialService(unittest.TestCase):
 
         self.assertEqual(len(result["charges"]), 2)
         self.assertEqual(result["total_charges"], Decimal("150.00"))
+
+    def test_rejects_header_charge_aggregate_overflow(self):
+        with self.assertRaises(ValueError):
+            self.service.calculate_header_charges(
+                [
+                    {"line_id": 1, "net_amount": Decimal("6000000000.00")},
+                    {"line_id": 2, "net_amount": Decimal("6000000000.00")},
+                ],
+                [
+                    {"type": "freight", "amount": Decimal("6000000000.00")},
+                    {"type": "handling", "amount": Decimal("6000000000.00")},
+                ],
+            )
 
     def test_zero_value_line_receives_no_header_charge(self):
         result = self.service.calculate_header_charges(
@@ -764,6 +847,51 @@ class TestPurchaseFinancialService(unittest.TestCase):
             Decimal("15.00"),
         )
         self.assertEqual(result["total_tax"], Decimal("15.00"))
+
+    def test_rejects_line_tax_aggregate_overflow(self):
+        with self.assertRaises(ValueError):
+            self.service.calculate_line_taxes([
+                {
+                    "line_id": 1,
+                    "taxes": [
+                        {
+                            "taxable_basis": "0.00",
+                            "tax_type": "fixed",
+                            "value": "6000000000.00",
+                        },
+                        {
+                            "taxable_basis": "0.00",
+                            "tax_type": "fixed",
+                            "value": "6000000000.00",
+                        },
+                    ],
+                }
+            ])
+
+    def test_rejects_overall_line_tax_aggregate_overflow(self):
+        with self.assertRaises(ValueError):
+            self.service.calculate_line_taxes([
+                {
+                    "line_id": 1,
+                    "taxes": [
+                        {
+                            "taxable_basis": "0.00",
+                            "tax_type": "fixed",
+                            "value": "6000000000.00",
+                        },
+                    ],
+                },
+                {
+                    "line_id": 2,
+                    "taxes": [
+                        {
+                            "taxable_basis": "0.00",
+                            "tax_type": "fixed",
+                            "value": "6000000000.00",
+                        },
+                    ],
+                },
+            ])
 
     def test_preserves_separate_taxable_bases(self):
         result = self.service.calculate_line_taxes([
@@ -1011,6 +1139,24 @@ class TestPurchaseFinancialService(unittest.TestCase):
             result["lines"][0]["allocated_tax"],
             Decimal("5.00"),
         )
+
+    def test_rejects_header_tax_aggregate_overflow(self):
+        with self.assertRaises(ValueError):
+            self.service.calculate_header_taxes(
+                eligible_lines=[],
+                taxes=[
+                    {
+                        "tax_type": "percentage",
+                        "taxable_basis": "6000000000.00",
+                        "value": "100",
+                    },
+                    {
+                        "tax_type": "percentage",
+                        "taxable_basis": "6000000000.00",
+                        "value": "100",
+                    },
+                ],
+            )
 
     def test_rejects_duplicate_header_tax_line_ids(self):
         with self.assertRaises(ValueError):

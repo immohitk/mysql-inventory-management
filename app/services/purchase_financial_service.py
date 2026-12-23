@@ -67,6 +67,17 @@ class PurchaseFinancialService:
 
         return number
 
+    def _validate_money_range(self, amount, field_name):
+        """Validate a monetary amount against DECIMAL(12,2) storage limits."""
+
+        return self._validate_decimal(
+            amount,
+            field_name,
+            scale=self.MONEY_SCALE,
+            minimum=Decimal("-9999999999.99"),
+            max_digits=self.DEFAULT_MAX_DIGITS,
+        )
+
     def round_money(self, amount):
         """Round a monetary amount to two decimal places."""
 
@@ -80,10 +91,12 @@ class PurchaseFinancialService:
 
         with localcontext() as context:
             context.prec = self.PRECISION
-            return number.quantize(
+            rounded = number.quantize(
                 self.MONEY_QUANTUM,
                 rounding=ROUND_HALF_UP,
             )
+
+        return self._validate_money_range(rounded, "amount")
 
     def calculate_percentage(self, basis, rate):
         """Calculate a percentage without prematurely rounding the result."""
@@ -304,12 +317,20 @@ class PurchaseFinancialService:
                 "allocations": allocations,
             })
 
+        # Validate the combined header discount after all discounts are applied.
+        total_discount = sum(
+            (item["amount"] for item in discount_results),
+            Decimal("0.00"),
+        )
+
+        self._validate_money_range(
+            total_discount,
+            "total header discount",
+        )
+
         return {
             "discounts": discount_results,
-            "total_discount": sum(
-                (item["amount"] for item in discount_results),
-                Decimal("0.00"),
-            ),
+            "total_discount": total_discount,
             "lines": [
                 {
                     "line_id": line["line_id"],
@@ -402,25 +423,41 @@ class PurchaseFinancialService:
                 "allocations": allocations,
             })
 
+        total_charges = sum(
+            (item["amount"] for item in charge_results),
+            Decimal("0.00"),
+        )
+
+        self._validate_money_range(
+            total_charges,
+            "total header charges",
+        )
+
+        line_results = []
+
+        for line in normalized_lines:
+            allocated_charges = sum(
+                (
+                    charge["allocations"][line["line_id"]]
+                    for charge in charge_results
+                ),
+                Decimal("0.00"),
+            )
+
+            self._validate_money_range(
+                allocated_charges,
+                f"allocated header charges for line {line['line_id']}",
+            )
+
+            line_results.append({
+                "line_id": line["line_id"],
+                "allocated_charges": allocated_charges,
+            })
+
         return {
             "charges": charge_results,
-            "total_charges": sum(
-                (item["amount"] for item in charge_results),
-                Decimal("0.00"),
-            ),
-            "lines": [
-                {
-                    "line_id": line["line_id"],
-                    "allocated_charges": sum(
-                        (
-                            charge["allocations"][line["line_id"]]
-                            for charge in charge_results
-                        ),
-                        Decimal("0.00"),
-                    ),
-                }
-                for line in normalized_lines
-            ],
+            "total_charges": total_charges,
+            "lines": line_results,
         }
 
     def calculate_line_taxes(self, lines):
@@ -512,13 +549,20 @@ class PurchaseFinancialService:
                     "amount": tax_amount,
                 })
 
+            line_total_tax = sum(
+                (tax["amount"] for tax in tax_results),
+                Decimal("0.00"),
+            )
+
+            self._validate_money_range(
+                line_total_tax,
+                f"total tax for line {line['line_id']}",
+            )
+
             line_results.append({
                 "line_id": line["line_id"],
                 "taxes": tax_results,
-                "total_tax": sum(
-                    (tax["amount"] for tax in tax_results),
-                    Decimal("0.00"),
-                ),
+                "total_tax": line_total_tax,
             })
 
         # Validate line IDs and reject duplicates, including when taxes are empty.
@@ -527,12 +571,19 @@ class PurchaseFinancialService:
             normalized_ids,
         )
 
+        total_tax = sum(
+            (line["total_tax"] for line in line_results),
+            Decimal("0.00"),
+        )
+
+        self._validate_money_range(
+            total_tax,
+            "total line taxes",
+        )
+
         return {
             "lines": line_results,
-            "total_tax": sum(
-                (line["total_tax"] for line in line_results),
-                Decimal("0.00"),
-            ),
+            "total_tax": total_tax,
         }
 
     def calculate_header_taxes(self, eligible_lines, taxes=None):
@@ -684,6 +735,11 @@ class PurchaseFinancialService:
                 Decimal("0.00"),
             )
 
+            self._validate_money_range(
+                allocated_tax,
+                f"allocated header tax for line {line['line_id']}",
+            )
+
             line_results.append({
                 "line_id": line["line_id"],
                 "allocated_tax": allocated_tax,
@@ -692,6 +748,11 @@ class PurchaseFinancialService:
         total_tax = sum(
             (tax["amount"] for tax in tax_results),
             Decimal("0.00"),
+        )
+
+        self._validate_money_range(
+            total_tax,
+            "total header taxes",
         )
 
         total_allocated_fixed_tax = sum(
@@ -703,6 +764,11 @@ class PurchaseFinancialService:
                 for tax in tax_results
             ),
             Decimal("0.00"),
+        )
+
+        self._validate_money_range(
+            total_allocated_fixed_tax,
+            "total allocated fixed header taxes",
         )
 
         if total_allocated_fixed_tax != sum(
@@ -827,16 +893,9 @@ class PurchaseFinancialService:
                 max_digits=self.DEFAULT_MAX_DIGITS,
             )
 
-            invoice_total = self.round_money(
-                net_merchandise + total_taxes + total_charges
-            )
-
-            invoice_total = self._validate_decimal(
-                invoice_total,
+            invoice_total = self._validate_money_range(
+                net_merchandise + total_taxes + total_charges,
                 "invoice total",
-                scale=2,
-                minimum=Decimal("0"),
-                max_digits=self.DEFAULT_MAX_DIGITS,
             )
 
             if supplied_invoice_total is not None:
