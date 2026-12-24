@@ -90,12 +90,13 @@ class UnitConversionService:
         cursor = self.db.execute(
             """
             SELECT
+                id,
                 from_unit_id,
                 to_unit_id,
                 conversion_factor
             FROM unit_conversions
             WHERE from_unit_type = %s
-              AND to_unit_type = %s
+               AND to_unit_type = %s
             ORDER BY id
             """,
             (unit_type, unit_type),
@@ -110,25 +111,52 @@ class UnitConversionService:
     def _build_graph(cls, conversions):
         graph = defaultdict(list)
 
-        for from_id, to_id, raw_factor in conversions:
-            factor = Fraction(cls._validate_factor(raw_factor))
+        for conversion_id, from_id, to_id, raw_factor in conversions:
+            source_factor = cls._validate_factor(raw_factor)
+            factor = Fraction(source_factor)
 
-            graph[from_id].append((to_id, factor))
-            graph[to_id].append((from_id, Fraction(1, 1) / factor))
+            graph[from_id].append(
+                (
+                    to_id,
+                    factor,
+                    conversion_id,
+                    "FORWARD",
+                    source_factor,
+                )
+            )
+
+            graph[to_id].append(
+                (
+                    from_id,
+                    Fraction(1, 1) / factor,
+                    conversion_id,
+                    "REVERSE",
+                    source_factor,
+                )
+            )
 
         return graph
 
     @staticmethod
     def _find_conversion_factor(graph, from_unit_id, to_unit_id):
-        """Resolve conversion factors and reject inconsistent cycles."""
+        """Resolve conversion factors and preserve the selected path."""
         factors = {from_unit_id: Fraction(1, 1)}
+        predecessors = {}
         queue = deque([from_unit_id])
 
         while queue:
             current_id = queue.popleft()
             current_factor = factors[current_id]
 
-            for next_id, edge_factor in graph.get(current_id, []):
+            for edge in graph.get(current_id, []):
+                (
+                    next_id,
+                    edge_factor,
+                    conversion_id,
+                    direction,
+                    source_factor,
+                ) = edge
+
                 candidate_factor = current_factor * edge_factor
 
                 if next_id in factors:
@@ -140,6 +168,13 @@ class UnitConversionService:
                     continue
 
                 factors[next_id] = candidate_factor
+                predecessors[next_id] = (
+                    current_id,
+                    conversion_id,
+                    direction,
+                    source_factor,
+                    edge_factor,
+                )
                 queue.append(next_id)
 
         if to_unit_id not in factors:
@@ -147,10 +182,47 @@ class UnitConversionService:
                 "No conversion path exists between these units."
             )
 
-        return factors[to_unit_id]
+        path = []
+        current_id = to_unit_id
+
+        while current_id != from_unit_id:
+            (
+                previous_id,
+                conversion_id,
+                direction,
+                source_factor,
+                edge_factor,
+            ) = predecessors[current_id]
+
+            path.append(
+                {
+                    "source_unit_id": previous_id,
+                    "target_unit_id": current_id,
+                    "source_conversion_id": conversion_id,
+                    "direction": direction,
+                    "source_factor": source_factor,
+                    "applied_factor": edge_factor,
+                }
+            )
+
+            current_id = previous_id
+
+        path.reverse()
+
+        return factors[to_unit_id], path
 
     def convert(self, quantity, from_unit_id, to_unit_id):
         """Convert a non-negative quantity between compatible units."""
+        result = self.convert_with_trace(
+            quantity,
+            from_unit_id,
+            to_unit_id,
+        )
+
+        return result["target_quantity"]
+
+    def convert_with_trace(self, quantity, from_unit_id, to_unit_id):
+        """Convert a quantity and preserve the exact selected path."""
         quantity = self._validate_quantity(quantity)
         from_unit_id = self._validate_id(from_unit_id, "From unit ID")
         to_unit_id = self._validate_id(to_unit_id, "To unit ID")
@@ -158,22 +230,63 @@ class UnitConversionService:
         unit_type = self._load_units(from_unit_id, to_unit_id)
 
         if from_unit_id == to_unit_id:
-            return quantity
+            return {
+                "source_quantity": quantity,
+                "source_unit_id": from_unit_id,
+                "target_quantity": quantity,
+                "target_unit_id": to_unit_id,
+                "conversion_steps": [],
+            }
 
         conversions = self._load_conversions(unit_type)
         graph = self._build_graph(conversions)
 
-        factor = self._find_conversion_factor(
+        factor, path = self._find_conversion_factor(
             graph,
             from_unit_id,
             to_unit_id,
         )
 
-        result = Fraction(quantity) * factor
+        current_quantity = Fraction(quantity)
+        steps = []
+
+        for step_number, edge in enumerate(path, start=1):
+            source_quantity = current_quantity
+            current_quantity *= edge["applied_factor"]
+
+            steps.append(
+                {
+                    "step_number": step_number,
+                    "source_conversion_id": edge["source_conversion_id"],
+                    "direction": edge["direction"],
+                    "source_factor": edge["source_factor"],
+                    "applied_factor": edge["applied_factor"],
+                    "source_quantity": source_quantity,
+                    "source_unit_id": edge["source_unit_id"],
+                    "target_quantity": current_quantity,
+                    "target_unit_id": edge["target_unit_id"],
+                }
+            )
+
+        if current_quantity != Fraction(quantity) * factor:
+            raise RuntimeError(
+                "Conversion path reconciliation failed."
+            )
 
         with localcontext() as context:
             context.prec = self.CALCULATION_PRECISION
-            return Decimal(result.numerator) / Decimal(result.denominator)
+            target_quantity = (
+                Decimal(current_quantity.numerator)
+                / Decimal(current_quantity.denominator)
+            )
+
+        return {
+            "source_quantity": quantity,
+            "source_unit_id": from_unit_id,
+            "target_quantity": target_quantity,
+            "target_unit_id": to_unit_id,
+            "conversion_steps": steps,
+        }
 
     def close(self):
         """Close the database connection only when owned by this service."""

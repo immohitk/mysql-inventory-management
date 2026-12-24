@@ -860,6 +860,114 @@ def check_purchase_commercial_snapshot_preflight(database):
             "Inspect the database manually before retrying."
         )
 
+def check_purchase_receipt_snapshot_preflight(database):
+    """Reject existing or partial migration-010 schema objects."""
+    sql = """
+        SELECT
+            (SELECT COUNT(*)
+             FROM INFORMATION_SCHEMA.TABLES
+             WHERE TABLE_SCHEMA = DATABASE()
+               AND TABLE_TYPE = 'BASE TABLE'
+               AND TABLE_NAME IN (
+                   'purchase_item_receipt_snapshots',
+                   'purchase_item_delivery_discrepancy_snapshots',
+                   'purchase_item_condition_classification_snapshots',
+                   'purchase_item_condition_snapshots',
+                   'purchase_item_content_snapshots',
+                   'purchase_item_conversion_chains',
+                   'purchase_item_conversion_snapshots'
+               )) AS existing_tables,
+            (SELECT COUNT(*)
+             FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS
+             WHERE CONSTRAINT_SCHEMA = DATABASE()
+               AND CONSTRAINT_NAME IN (
+                   'uq_purchase_receipt_revision',
+                   'uq_purchase_receipt_owner',
+                   'uq_purchase_receipt_sequence_owner',
+                   'uq_purchase_receipt_successor',
+                   'uq_purchase_discrepancy_revision',
+                   'uq_purchase_discrepancy_owner',
+                   'uq_purchase_discrepancy_successor',
+                   'uq_purchase_condition_classification_revision',
+                   'uq_purchase_condition_classification_owner',
+                   'uq_purchase_condition_classification_successor',
+                   'uq_purchase_condition_snapshot_code',
+                   'uq_purchase_condition_snapshot_owner',
+                   'uq_purchase_content_revision',
+                   'uq_purchase_content_owner',
+                   'uq_purchase_content_successor',
+                   'uq_purchase_conversion_chain_revision',
+                   'uq_purchase_conversion_chain_owner',
+                   'uq_purchase_conversion_chain_sequence_owner',
+                   'uq_purchase_conversion_chain_successor',
+                   'uq_purchase_conversion_step',
+                   'uq_purchase_conversion_step_owner',
+                   'fk_purchase_receipt_item',
+                   'fk_purchase_receipt_correction',
+                   'fk_purchase_discrepancy_item',
+                   'fk_purchase_discrepancy_receipt',
+                   'fk_purchase_discrepancy_correction',
+                   'fk_purchase_condition_classification_receipt',
+                   'fk_purchase_condition_classification_supersession',
+                   'fk_purchase_condition_snapshot_classification',
+                   'fk_purchase_content_item',
+                   'fk_purchase_content_receipt',
+                   'fk_purchase_content_condition',
+                   'fk_purchase_content_package',
+                   'fk_purchase_content_source_node',
+                   'fk_purchase_content_correction',
+                   'fk_purchase_conversion_chain_item',
+                   'fk_purchase_conversion_chain_receipt',
+                   'fk_purchase_conversion_chain_supersession',
+                   'fk_purchase_conversion_step_chain',
+                   'chk_purchase_receipt_sequence',
+                   'chk_purchase_receipt_revision',
+                   'chk_purchase_receipt_quantity',
+                   'chk_purchase_discrepancy_sequence',
+                   'chk_purchase_discrepancy_revision',
+                   'chk_purchase_discrepancy_expected',
+                   'chk_purchase_discrepancy_received',
+                   'chk_purchase_discrepancy_quantity',
+                   'chk_purchase_condition_classification_revision',
+                   'chk_purchase_condition_snapshot_quantity',
+                   'chk_purchase_content_identity_sequence',
+                   'chk_purchase_content_revision',
+                   'chk_purchase_content_quantity',
+                   'chk_purchase_content_unit_identity',
+                   'chk_purchase_content_source_package',
+                   'chk_purchase_conversion_chain_sequence',
+                   'chk_purchase_conversion_chain_revision',
+                   'chk_purchase_conversion_step_sequence',
+                   'chk_purchase_conversion_step_factor'
+               )) AS existing_constraints
+    """
+
+    result = run_mysql(database, sql)
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Migration 010 preflight inspection failed: "
+            + result.stderr.strip()
+        )
+
+    values = result.stdout.strip().split("\t")
+    if len(values) != 2:
+        raise RuntimeError(
+            "Migration 010 preflight returned an unexpected result."
+        )
+    try:
+        existing_tables, existing_constraints = map(int, values)
+    except ValueError as exc:
+        raise RuntimeError(
+            "Migration 010 preflight returned invalid counts."
+        ) from exc
+
+    if existing_tables or existing_constraints:
+        raise RuntimeError(
+            "Migration 010 schema objects already exist. Expected no tables "
+            "or named constraints before DDL. Inspect the database manually "
+            "before retrying."
+        )
+
 def validate_purchase_commercial_snapshot_migration(database):
     """Verify the complete migration 009 schema before recording history."""
     sql = """
@@ -1251,6 +1359,514 @@ def validate_purchase_commercial_snapshot_migration(database):
             "must not be updated; inspect the database manually."
         )
 
+def validate_purchase_receipt_snapshot_migration(database):
+    """Verify the complete migration 010 schema before recording history."""
+    sql = """
+        SELECT
+            (
+                SELECT COUNT(*)
+                FROM INFORMATION_SCHEMA.TABLES
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND TABLE_TYPE = 'BASE TABLE'
+                  AND TABLE_NAME IN (
+                      'purchase_item_receipt_snapshots',
+                      'purchase_item_delivery_discrepancy_snapshots',
+                      'purchase_item_condition_classification_snapshots',
+                      'purchase_item_condition_snapshots',
+                      'purchase_item_content_snapshots',
+                      'purchase_item_conversion_chains',
+                      'purchase_item_conversion_snapshots'
+                  )
+            ) AS valid_tables,
+
+            (
+                SELECT COUNT(*)
+                FROM (
+                    SELECT 'purchase_item_receipt_snapshots' AS table_name,
+                           'id' AS column_name,
+                           'int unsigned' AS column_type,
+                           'NO' AS nullable, NULL AS default_value
+                    UNION ALL SELECT 'purchase_item_receipt_snapshots',
+                           'purchase_item_id', 'int unsigned', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_receipt_snapshots',
+                           'receipt_sequence', 'int unsigned', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_receipt_snapshots',
+                           'revision_number', 'int unsigned', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_receipt_snapshots',
+                           'corrects_receipt_snapshot_id',
+                           'int unsigned', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_receipt_snapshots',
+                           'received_package_count', 'decimal(14,4)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_receipt_snapshots',
+                           'verification_status', 'varchar(20)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_receipt_snapshots',
+                           'received_at', 'datetime', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_receipt_snapshots',
+                           'captured_at', 'datetime', 'NO', 'CURRENT_TIMESTAMP'
+                    UNION ALL SELECT 'purchase_item_receipt_snapshots',
+                           'notes', 'text', 'YES', NULL
+
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots',
+                           'id', 'int unsigned', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots',
+                           'purchase_item_id', 'int unsigned', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots',
+                           'receipt_snapshot_id', 'int unsigned', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots',
+                           'discrepancy_scope_id', 'int unsigned', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots',
+                           'discrepancy_sequence', 'int unsigned', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots',
+                           'revision_number', 'int unsigned', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots',
+                           'corrects_discrepancy_snapshot_id',
+                           'int unsigned', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots',
+                           'discrepancy_type', 'varchar(40)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots',
+                           'expected_package_count', 'decimal(14,4)', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots',
+                           'received_package_count', 'decimal(14,4)', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots',
+                           'discrepancy_package_count', 'decimal(14,4)', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots',
+                           'verification_status', 'varchar(20)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots',
+                           'resolution_status', 'varchar(20)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots',
+                           'notes', 'text', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots',
+                           'captured_at', 'datetime', 'NO', 'CURRENT_TIMESTAMP'
+
+                    UNION ALL SELECT 'purchase_item_condition_classification_snapshots',
+                           'id', 'int unsigned', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_condition_classification_snapshots',
+                           'receipt_snapshot_id', 'int unsigned', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_condition_classification_snapshots',
+                           'revision_number', 'int unsigned', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_condition_classification_snapshots',
+                           'supersedes_classification_id',
+                           'int unsigned', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_condition_classification_snapshots',
+                           'classification_status', 'varchar(20)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_condition_classification_snapshots',
+                           'notes', 'text', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_condition_classification_snapshots',
+                           'captured_at', 'datetime', 'NO', 'CURRENT_TIMESTAMP'
+
+                    UNION ALL SELECT 'purchase_item_condition_snapshots',
+                           'id', 'int unsigned', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_condition_snapshots',
+                           'classification_snapshot_id', 'int unsigned', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_condition_snapshots',
+                           'receipt_snapshot_id', 'int unsigned', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_condition_snapshots',
+                           'condition_code', 'varchar(30)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_condition_snapshots',
+                           'package_count', 'decimal(14,4)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_condition_snapshots',
+                           'notes', 'text', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_condition_snapshots',
+                           'captured_at', 'datetime', 'NO', 'CURRENT_TIMESTAMP'
+
+                    UNION ALL SELECT 'purchase_item_content_snapshots',
+                           'id', 'int unsigned', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_content_snapshots',
+                           'purchase_item_id', 'int unsigned', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_content_snapshots',
+                           'receipt_snapshot_id', 'int unsigned', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_content_snapshots',
+                           'condition_snapshot_id', 'int unsigned', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_content_snapshots',
+                           'package_snapshot_id', 'int unsigned', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_content_snapshots',
+                           'source_package_content_snapshot_id',
+                           'int unsigned', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_content_snapshots',
+                           'content_identity_sequence', 'int unsigned', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_content_snapshots',
+                           'revision_number', 'int unsigned', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_content_snapshots',
+                           'corrects_content_snapshot_id',
+                           'int unsigned', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_content_snapshots',
+                           'content_name_snapshot', 'varchar(150)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_content_snapshots',
+                           'content_quantity', 'decimal(14,4)', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_content_snapshots',
+                           'content_unit_id_snapshot', 'int unsigned', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_content_snapshots',
+                           'content_unit_name_snapshot', 'varchar(100)', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_content_snapshots',
+                           'content_unit_code_snapshot', 'varchar(30)', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_content_snapshots',
+                           'content_unit_type_snapshot', 'varchar(30)', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_content_snapshots',
+                           'notes', 'text', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_content_snapshots',
+                           'captured_at', 'datetime', 'NO', 'CURRENT_TIMESTAMP'
+
+                    UNION ALL SELECT 'purchase_item_conversion_chains',
+                           'id', 'int unsigned', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_chains',
+                           'purchase_item_id', 'int unsigned', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_chains',
+                           'receipt_snapshot_id', 'int unsigned', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_chains',
+                           'conversion_chain_sequence', 'int unsigned', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_chains',
+                           'revision_number', 'int unsigned', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_chains',
+                           'supersedes_conversion_chain_id',
+                           'int unsigned', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_chains',
+                           'conversion_status', 'varchar(20)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_chains',
+                           'source_quantity_numerator', 'varchar(255)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_chains',
+                           'source_quantity_denominator', 'varchar(255)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_chains',
+                           'target_quantity_numerator', 'varchar(255)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_chains',
+                           'target_quantity_denominator', 'varchar(255)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_chains',
+                           'source_unit_id_snapshot', 'int unsigned', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_chains',
+                           'source_unit_name_snapshot', 'varchar(100)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_chains',
+                           'source_unit_code_snapshot', 'varchar(30)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_chains',
+                           'source_unit_type_snapshot', 'varchar(30)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_chains',
+                           'target_unit_id_snapshot', 'int unsigned', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_chains',
+                           'target_unit_name_snapshot', 'varchar(100)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_chains',
+                           'target_unit_code_snapshot', 'varchar(30)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_chains',
+                           'target_unit_type_snapshot', 'varchar(30)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_chains',
+                           'total_factor_numerator', 'varchar(255)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_chains',
+                           'total_factor_denominator', 'varchar(255)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_chains',
+                           'notes', 'text', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_chains',
+                           'captured_at', 'datetime', 'NO', 'CURRENT_TIMESTAMP'
+
+                    UNION ALL SELECT 'purchase_item_conversion_snapshots',
+                           'id', 'int unsigned', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_snapshots',
+                           'conversion_chain_id', 'int unsigned', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_snapshots',
+                           'purchase_item_id', 'int unsigned', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_snapshots',
+                           'step_sequence', 'int unsigned', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_snapshots',
+                           'source_unit_id_snapshot', 'int unsigned', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_snapshots',
+                           'source_unit_name_snapshot', 'varchar(100)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_snapshots',
+                           'source_unit_code_snapshot', 'varchar(30)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_snapshots',
+                           'source_unit_type_snapshot', 'varchar(30)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_snapshots',
+                           'target_unit_id_snapshot', 'int unsigned', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_snapshots',
+                           'target_unit_name_snapshot', 'varchar(100)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_snapshots',
+                           'target_unit_code_snapshot', 'varchar(30)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_snapshots',
+                           'target_unit_type_snapshot', 'varchar(30)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_snapshots',
+                           'conversion_factor', 'decimal(18,8)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_snapshots',
+                           'conversion_direction', 'varchar(20)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_snapshots',
+                           'source_conversion_id_snapshot',
+                           'int unsigned', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_snapshots',
+                           'applied_factor_numerator', 'varchar(255)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_snapshots',
+                           'applied_factor_denominator', 'varchar(255)', 'NO', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_snapshots',
+                           'notes', 'text', 'YES', NULL
+                    UNION ALL SELECT 'purchase_item_conversion_snapshots',
+                           'captured_at', 'datetime', 'NO', 'CURRENT_TIMESTAMP'
+                ) expected
+                JOIN INFORMATION_SCHEMA.COLUMNS actual
+                  ON actual.TABLE_SCHEMA = DATABASE()
+                 AND actual.TABLE_NAME = expected.table_name
+                 AND actual.COLUMN_NAME = expected.column_name
+                 AND LOWER(actual.COLUMN_TYPE) = expected.column_type
+                 AND actual.IS_NULLABLE = expected.nullable
+                 AND actual.COLUMN_DEFAULT <=> expected.default_value
+                 AND (SELECT COUNT(*)
+                      FROM INFORMATION_SCHEMA.COLUMNS actual_count
+                      WHERE actual_count.TABLE_SCHEMA = DATABASE()
+                        AND actual_count.TABLE_NAME IN (
+                            'purchase_item_receipt_snapshots',
+                            'purchase_item_delivery_discrepancy_snapshots',
+                            'purchase_item_condition_classification_snapshots',
+                            'purchase_item_condition_snapshots',
+                            'purchase_item_content_snapshots',
+                            'purchase_item_conversion_chains',
+                            'purchase_item_conversion_snapshots'
+                        )) = 98
+            ) AS valid_columns,
+
+            (
+                SELECT COUNT(*)
+                FROM INFORMATION_SCHEMA.COLUMNS actual
+                WHERE actual.TABLE_SCHEMA = DATABASE()
+                  AND actual.TABLE_NAME =
+                      'purchase_item_delivery_discrepancy_snapshots'
+                  AND actual.COLUMN_NAME = 'discrepancy_scope_id'
+                  AND LOWER(actual.COLUMN_TYPE) = 'int unsigned'
+                  AND actual.IS_NULLABLE = 'YES'
+                  AND actual.EXTRA = 'STORED GENERATED'
+                  AND LOWER(REPLACE(REPLACE(
+                      actual.GENERATION_EXPRESSION, ' ', ''), '`', ''))
+                      = 'coalesce(receipt_snapshot_id,0)'
+                  AND (SELECT COUNT(*)
+                       FROM INFORMATION_SCHEMA.COLUMNS generated
+                       WHERE generated.TABLE_SCHEMA = DATABASE()
+                         AND generated.TABLE_NAME IN (
+                             'purchase_item_receipt_snapshots',
+                             'purchase_item_delivery_discrepancy_snapshots',
+                             'purchase_item_condition_classification_snapshots',
+                             'purchase_item_condition_snapshots',
+                             'purchase_item_content_snapshots',
+                             'purchase_item_conversion_chains',
+                             'purchase_item_conversion_snapshots'
+                         )
+                         AND generated.EXTRA LIKE '%GENERATED%') = 1
+            ) AS valid_generated_columns,
+
+            (
+                SELECT COUNT(*)
+                FROM (
+                    SELECT 'purchase_item_receipt_snapshots' table_name, 'PRIMARY' index_name, 1 expected_columns, 'id' col1, NULL col2, NULL col3, NULL col4
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots','PRIMARY',1,'id',NULL,NULL,NULL
+                    UNION ALL SELECT 'purchase_item_condition_classification_snapshots','PRIMARY',1,'id',NULL,NULL,NULL
+                    UNION ALL SELECT 'purchase_item_condition_snapshots','PRIMARY',1,'id',NULL,NULL,NULL
+                    UNION ALL SELECT 'purchase_item_content_snapshots','PRIMARY',1,'id',NULL,NULL,NULL
+                    UNION ALL SELECT 'purchase_item_conversion_chains','PRIMARY',1,'id',NULL,NULL,NULL
+                    UNION ALL SELECT 'purchase_item_conversion_snapshots','PRIMARY',1,'id',NULL,NULL,NULL
+                    UNION ALL SELECT 'purchase_item_receipt_snapshots','uq_purchase_receipt_revision',3,'purchase_item_id','receipt_sequence','revision_number',NULL
+                    UNION ALL SELECT 'purchase_item_receipt_snapshots','uq_purchase_receipt_owner',2,'id','purchase_item_id',NULL,NULL
+                    UNION ALL SELECT 'purchase_item_receipt_snapshots','uq_purchase_receipt_sequence_owner',3,'id','purchase_item_id','receipt_sequence',NULL
+                    UNION ALL SELECT 'purchase_item_receipt_snapshots','uq_purchase_receipt_successor',1,'corrects_receipt_snapshot_id',NULL,NULL,NULL
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots','uq_purchase_discrepancy_revision',4,'purchase_item_id','discrepancy_scope_id','discrepancy_sequence','revision_number'
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots','uq_purchase_discrepancy_owner',4,'id','purchase_item_id','discrepancy_scope_id','discrepancy_sequence'
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots','uq_purchase_discrepancy_successor',1,'corrects_discrepancy_snapshot_id',NULL,NULL,NULL
+                    UNION ALL SELECT 'purchase_item_condition_classification_snapshots','uq_purchase_condition_classification_revision',2,'receipt_snapshot_id','revision_number',NULL,NULL
+                    UNION ALL SELECT 'purchase_item_condition_classification_snapshots','uq_purchase_condition_classification_owner',2,'id','receipt_snapshot_id',NULL,NULL
+                    UNION ALL SELECT 'purchase_item_condition_classification_snapshots','uq_purchase_condition_classification_successor',1,'supersedes_classification_id',NULL,NULL,NULL
+                    UNION ALL SELECT 'purchase_item_condition_snapshots','uq_purchase_condition_snapshot_code',2,'classification_snapshot_id','condition_code',NULL,NULL
+                    UNION ALL SELECT 'purchase_item_condition_snapshots','uq_purchase_condition_snapshot_owner',2,'id','receipt_snapshot_id',NULL,NULL
+                    UNION ALL SELECT 'purchase_item_content_snapshots','uq_purchase_content_revision',3,'receipt_snapshot_id','content_identity_sequence','revision_number',NULL
+                    UNION ALL SELECT 'purchase_item_content_snapshots','uq_purchase_content_owner',3,'id','receipt_snapshot_id','content_identity_sequence',NULL
+                    UNION ALL SELECT 'purchase_item_content_snapshots','uq_purchase_content_successor',1,'corrects_content_snapshot_id',NULL,NULL,NULL
+                    UNION ALL SELECT 'purchase_item_conversion_chains','uq_purchase_conversion_chain_revision',4,'purchase_item_id','receipt_snapshot_id','conversion_chain_sequence','revision_number'
+                    UNION ALL SELECT 'purchase_item_conversion_chains','uq_purchase_conversion_chain_owner',2,'id','purchase_item_id',NULL,NULL
+                    UNION ALL SELECT 'purchase_item_conversion_chains','uq_purchase_conversion_chain_sequence_owner',4,'id','purchase_item_id','receipt_snapshot_id','conversion_chain_sequence'
+                    UNION ALL SELECT 'purchase_item_conversion_chains','uq_purchase_conversion_chain_successor',1,'supersedes_conversion_chain_id',NULL,NULL,NULL
+                    UNION ALL SELECT 'purchase_item_conversion_snapshots','uq_purchase_conversion_step',2,'conversion_chain_id','step_sequence',NULL,NULL
+                    UNION ALL SELECT 'purchase_item_conversion_snapshots','uq_purchase_conversion_step_owner',2,'id','conversion_chain_id',NULL,NULL
+                ) expected
+                JOIN INFORMATION_SCHEMA.STATISTICS actual
+                  ON actual.TABLE_SCHEMA = DATABASE()
+                 AND actual.TABLE_NAME = expected.table_name
+                 AND actual.INDEX_NAME = expected.index_name
+                 AND actual.NON_UNIQUE = 0
+                 AND (
+                     SELECT COUNT(DISTINCT CONCAT(
+                         all_indexes.TABLE_NAME,
+                         ':',
+                         all_indexes.INDEX_NAME
+                     ))
+                     FROM INFORMATION_SCHEMA.STATISTICS all_indexes
+                     WHERE all_indexes.TABLE_SCHEMA = DATABASE()
+                       AND all_indexes.NON_UNIQUE = 0
+                       AND all_indexes.TABLE_NAME IN (
+                           'purchase_item_receipt_snapshots',
+                           'purchase_item_delivery_discrepancy_snapshots',
+                           'purchase_item_condition_classification_snapshots',
+                           'purchase_item_condition_snapshots',
+                           'purchase_item_content_snapshots',
+                           'purchase_item_conversion_chains',
+                           'purchase_item_conversion_snapshots'
+                       )
+                 ) = 28
+                GROUP BY expected.table_name, expected.index_name,
+                         expected.expected_columns, expected.col1,
+                         expected.col2, expected.col3, expected.col4
+                HAVING COUNT(*) = expected.expected_columns
+                   AND SUM(CASE
+                       WHEN actual.SEQ_IN_INDEX = 1 AND actual.COLUMN_NAME = expected.col1 THEN 1
+                       WHEN actual.SEQ_IN_INDEX = 2 AND actual.COLUMN_NAME = expected.col2 THEN 1
+                       WHEN actual.SEQ_IN_INDEX = 3 AND actual.COLUMN_NAME = expected.col3 THEN 1
+                       WHEN actual.SEQ_IN_INDEX = 4 AND actual.COLUMN_NAME = expected.col4 THEN 1
+                       ELSE 0 END) = expected.expected_columns
+            ) AS valid_keys,
+
+            (
+                SELECT COUNT(*)
+                FROM (
+                    SELECT 'purchase_item_receipt_snapshots' table_name,'fk_purchase_receipt_item' constraint_name,1 expected_columns,1 ordinal_position,'purchase_item_id' column_name,'purchase_items' referenced_table,'id' referenced_column,'CASCADE' update_rule,'RESTRICT' delete_rule
+                    UNION ALL SELECT 'purchase_item_receipt_snapshots','fk_purchase_receipt_correction',3,1,'corrects_receipt_snapshot_id','purchase_item_receipt_snapshots','id','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_receipt_snapshots','fk_purchase_receipt_correction',3,2,'purchase_item_id','purchase_item_receipt_snapshots','purchase_item_id','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_receipt_snapshots','fk_purchase_receipt_correction',3,3,'receipt_sequence','purchase_item_receipt_snapshots','receipt_sequence','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots','fk_purchase_discrepancy_item',1,1,'purchase_item_id','purchase_items','id','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots','fk_purchase_discrepancy_receipt',2,1,'receipt_snapshot_id','purchase_item_receipt_snapshots','id','RESTRICT','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots','fk_purchase_discrepancy_receipt',2,2,'purchase_item_id','purchase_item_receipt_snapshots','purchase_item_id','RESTRICT','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots','fk_purchase_discrepancy_correction',4,1,'corrects_discrepancy_snapshot_id','purchase_item_delivery_discrepancy_snapshots','id','RESTRICT','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots','fk_purchase_discrepancy_correction',4,2,'purchase_item_id','purchase_item_delivery_discrepancy_snapshots','purchase_item_id','RESTRICT','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots','fk_purchase_discrepancy_correction',4,3,'discrepancy_scope_id','purchase_item_delivery_discrepancy_snapshots','discrepancy_scope_id','RESTRICT','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots','fk_purchase_discrepancy_correction',4,4,'discrepancy_sequence','purchase_item_delivery_discrepancy_snapshots','discrepancy_sequence','RESTRICT','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_condition_classification_snapshots','fk_purchase_condition_classification_receipt',1,1,'receipt_snapshot_id','purchase_item_receipt_snapshots','id','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_condition_classification_snapshots','fk_purchase_condition_classification_supersession',2,1,'supersedes_classification_id','purchase_item_condition_classification_snapshots','id','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_condition_classification_snapshots','fk_purchase_condition_classification_supersession',2,2,'receipt_snapshot_id','purchase_item_condition_classification_snapshots','receipt_snapshot_id','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_condition_snapshots','fk_purchase_condition_snapshot_classification',2,1,'classification_snapshot_id','purchase_item_condition_classification_snapshots','id','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_condition_snapshots','fk_purchase_condition_snapshot_classification',2,2,'receipt_snapshot_id','purchase_item_condition_classification_snapshots','receipt_snapshot_id','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_content_snapshots','fk_purchase_content_item',1,1,'purchase_item_id','purchase_items','id','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_content_snapshots','fk_purchase_content_receipt',2,1,'receipt_snapshot_id','purchase_item_receipt_snapshots','id','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_content_snapshots','fk_purchase_content_receipt',2,2,'purchase_item_id','purchase_item_receipt_snapshots','purchase_item_id','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_content_snapshots','fk_purchase_content_condition',2,1,'condition_snapshot_id','purchase_item_condition_snapshots','id','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_content_snapshots','fk_purchase_content_condition',2,2,'receipt_snapshot_id','purchase_item_condition_snapshots','receipt_snapshot_id','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_content_snapshots','fk_purchase_content_package',2,1,'package_snapshot_id','purchase_item_package_snapshots','id','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_content_snapshots','fk_purchase_content_package',2,2,'purchase_item_id','purchase_item_package_snapshots','purchase_item_id','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_content_snapshots','fk_purchase_content_source_node',2,1,'source_package_content_snapshot_id','purchase_item_package_content_snapshots','id','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_content_snapshots','fk_purchase_content_source_node',2,2,'package_snapshot_id','purchase_item_package_content_snapshots','package_snapshot_id','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_content_snapshots','fk_purchase_content_correction',3,1,'corrects_content_snapshot_id','purchase_item_content_snapshots','id','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_content_snapshots','fk_purchase_content_correction',3,2,'receipt_snapshot_id','purchase_item_content_snapshots','receipt_snapshot_id','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_content_snapshots','fk_purchase_content_correction',3,3,'content_identity_sequence','purchase_item_content_snapshots','content_identity_sequence','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_conversion_chains','fk_purchase_conversion_chain_item',1,1,'purchase_item_id','purchase_items','id','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_conversion_chains','fk_purchase_conversion_chain_receipt',2,1,'receipt_snapshot_id','purchase_item_receipt_snapshots','id','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_conversion_chains','fk_purchase_conversion_chain_receipt',2,2,'purchase_item_id','purchase_item_receipt_snapshots','purchase_item_id','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_conversion_chains','fk_purchase_conversion_chain_supersession',4,1,'supersedes_conversion_chain_id','purchase_item_conversion_chains','id','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_conversion_chains','fk_purchase_conversion_chain_supersession',4,2,'purchase_item_id','purchase_item_conversion_chains','purchase_item_id','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_conversion_chains','fk_purchase_conversion_chain_supersession',4,3,'receipt_snapshot_id','purchase_item_conversion_chains','receipt_snapshot_id','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_conversion_chains','fk_purchase_conversion_chain_supersession',4,4,'conversion_chain_sequence','purchase_item_conversion_chains','conversion_chain_sequence','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_conversion_snapshots','fk_purchase_conversion_step_chain',2,1,'conversion_chain_id','purchase_item_conversion_chains','id','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_conversion_snapshots','fk_purchase_conversion_step_chain',2,2,'purchase_item_id','purchase_item_conversion_chains','purchase_item_id','CASCADE','RESTRICT'
+                ) expected
+                JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE actual
+                  ON actual.CONSTRAINT_SCHEMA = DATABASE()
+                 AND actual.TABLE_NAME = expected.table_name
+                 AND actual.CONSTRAINT_NAME = expected.constraint_name
+                 AND actual.ORDINAL_POSITION = expected.ordinal_position
+                JOIN INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS rules
+                  ON rules.CONSTRAINT_SCHEMA = actual.CONSTRAINT_SCHEMA
+                 AND rules.TABLE_NAME = actual.TABLE_NAME
+                 AND rules.CONSTRAINT_NAME = actual.CONSTRAINT_NAME
+                 AND (SELECT COUNT(*)
+                      FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS all_fk
+                      WHERE all_fk.CONSTRAINT_SCHEMA = DATABASE()
+                        AND all_fk.CONSTRAINT_TYPE = 'FOREIGN KEY'
+                        AND all_fk.TABLE_NAME IN (
+                            'purchase_item_receipt_snapshots',
+                            'purchase_item_delivery_discrepancy_snapshots',
+                            'purchase_item_condition_classification_snapshots',
+                            'purchase_item_condition_snapshots',
+                            'purchase_item_content_snapshots',
+                            'purchase_item_conversion_chains',
+                            'purchase_item_conversion_snapshots'
+                        )) = 18
+                GROUP BY expected.table_name, expected.constraint_name,
+                         expected.expected_columns
+                HAVING COUNT(*) = expected.expected_columns
+                   AND SUM(CASE WHEN actual.COLUMN_NAME = expected.column_name
+                     AND actual.REFERENCED_TABLE_SCHEMA = DATABASE()
+                     AND actual.REFERENCED_TABLE_NAME = expected.referenced_table
+                     AND actual.REFERENCED_COLUMN_NAME = expected.referenced_column
+                     AND rules.UPDATE_RULE = expected.update_rule
+                     AND rules.DELETE_RULE = expected.delete_rule
+                     THEN 1 ELSE 0 END) = expected.expected_columns
+                   AND (SELECT COUNT(*) FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE all_fk
+                        WHERE all_fk.CONSTRAINT_SCHEMA = DATABASE()
+                          AND all_fk.TABLE_NAME = expected.table_name
+                          AND all_fk.CONSTRAINT_NAME = expected.constraint_name
+                          AND all_fk.REFERENCED_TABLE_NAME IS NOT NULL) = expected.expected_columns
+            ) AS valid_foreign_keys,
+
+            (
+                SELECT COUNT(*)
+                FROM (
+                    SELECT 'purchase_item_receipt_snapshots' table_name,'chk_purchase_receipt_sequence' constraint_name,'receipt_sequence>0' expression
+                    UNION ALL SELECT 'purchase_item_receipt_snapshots','chk_purchase_receipt_revision','revision_number>0'
+                    UNION ALL SELECT 'purchase_item_receipt_snapshots','chk_purchase_receipt_quantity','received_package_count>0'
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots','chk_purchase_discrepancy_sequence','discrepancy_sequence>0'
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots','chk_purchase_discrepancy_revision','revision_number>0'
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots','chk_purchase_discrepancy_expected','expected_package_countisnullorexpected_package_count>=0'
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots','chk_purchase_discrepancy_received','received_package_countisnullorreceived_package_count>=0'
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots','chk_purchase_discrepancy_quantity','discrepancy_package_countisnullordiscrepancy_package_count>=0'
+                    UNION ALL SELECT 'purchase_item_condition_classification_snapshots','chk_purchase_condition_classification_revision','revision_number>0'
+                    UNION ALL SELECT 'purchase_item_condition_snapshots','chk_purchase_condition_snapshot_quantity','package_count>0'
+                    UNION ALL SELECT 'purchase_item_content_snapshots','chk_purchase_content_identity_sequence','content_identity_sequence>0'
+                    UNION ALL SELECT 'purchase_item_content_snapshots','chk_purchase_content_revision','revision_number>0'
+                    UNION ALL SELECT 'purchase_item_content_snapshots','chk_purchase_content_quantity','content_quantityisnullorcontent_quantity>=0'
+                    UNION ALL SELECT 'purchase_item_content_snapshots','chk_purchase_content_unit_identity','content_unit_name_snapshotisnullandcontent_unit_code_snapshotisnullandcontent_unit_type_snapshotisnullorcontent_unit_name_snapshotisnotnullandcontent_unit_code_snapshotisnotnullandcontent_unit_type_snapshotisnotnull'
+                    UNION ALL SELECT 'purchase_item_content_snapshots','chk_purchase_content_source_package','source_package_content_snapshot_idisnullorpackage_snapshot_idisnotnull'
+                    UNION ALL SELECT 'purchase_item_conversion_chains','chk_purchase_conversion_chain_sequence','conversion_chain_sequence>0'
+                    UNION ALL SELECT 'purchase_item_conversion_chains','chk_purchase_conversion_chain_revision','revision_number>0'
+                    UNION ALL SELECT 'purchase_item_conversion_snapshots','chk_purchase_conversion_step_sequence','step_sequence>0'
+                    UNION ALL SELECT 'purchase_item_conversion_snapshots','chk_purchase_conversion_step_factor','conversion_factor>0'
+                ) expected
+                JOIN INFORMATION_SCHEMA.CHECK_CONSTRAINTS actual
+                  ON actual.CONSTRAINT_SCHEMA = DATABASE()
+                 AND actual.CONSTRAINT_NAME = expected.constraint_name
+                JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
+                  ON tc.CONSTRAINT_SCHEMA = actual.CONSTRAINT_SCHEMA
+                 AND tc.CONSTRAINT_NAME = actual.CONSTRAINT_NAME
+                 AND tc.TABLE_NAME = expected.table_name
+                 AND tc.CONSTRAINT_TYPE = 'CHECK'
+                WHERE LOWER(REPLACE(REPLACE(REPLACE(REPLACE(actual.CHECK_CLAUSE,' ',''),'`',''),'(',''),')','')) = expected.expression
+                  AND (SELECT COUNT(*)
+                       FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS all_checks
+                       WHERE all_checks.CONSTRAINT_SCHEMA = DATABASE()
+                         AND all_checks.CONSTRAINT_TYPE = 'CHECK'
+                         AND all_checks.TABLE_NAME IN (
+                             'purchase_item_receipt_snapshots',
+                             'purchase_item_delivery_discrepancy_snapshots',
+                             'purchase_item_condition_classification_snapshots',
+                             'purchase_item_condition_snapshots',
+                             'purchase_item_content_snapshots',
+                             'purchase_item_conversion_chains',
+                             'purchase_item_conversion_snapshots'
+                         )) = 19
+            ) AS valid_check_constraints
+    """
+
+    result = run_mysql(database, sql)
+
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Migration 010 post-migration validation failed: "
+            + result.stderr.strip()
+        )
+
+    values = result.stdout.strip().split("\t")
+
+    if len(values) != 6:
+        raise RuntimeError(
+            "Migration 010 validation returned an unexpected result."
+        )
+
+    try:
+        actual = tuple(map(int, values))
+    except ValueError as exc:
+        raise RuntimeError(
+            "Migration 010 validation returned invalid counts."
+        ) from exc
+
+    if actual != (7, 98, 1, 28, 18, 19):
+        raise RuntimeError(
+            "Migration 010 schema validation failed. Migration history "
+            "must not be updated; inspect the database manually."
+        )
+
 def main():
     parser = argparse.ArgumentParser(
         description="Apply migrations to an isolated test database."
@@ -1416,6 +2032,15 @@ def main():
             "purchase_item_package_content_snapshots",
             "purchase_financial_components",
             "purchase_financial_component_allocations",
+        },
+        "010_purchase_receipt_and_conversion_snapshots.sql": {
+            "purchase_item_receipt_snapshots",
+            "purchase_item_delivery_discrepancy_snapshots",
+            "purchase_item_condition_classification_snapshots",
+            "purchase_item_condition_snapshots",
+            "purchase_item_content_snapshots",
+            "purchase_item_conversion_chains",
+            "purchase_item_conversion_snapshots",
         },
     }
 
@@ -1594,6 +2219,11 @@ def main():
                     validate_purchase_commercial_snapshot_migration(database)
                 except RuntimeError as exc:
                     parser.error(str(exc))
+            elif version == "010_purchase_receipt_and_conversion_snapshots.sql":
+                try:
+                    validate_purchase_receipt_snapshot_migration(database)
+                except RuntimeError as exc:
+                    parser.error(str(exc))
 
         for version, expected_tables in migration_table_groups.items():
             if (
@@ -1652,6 +2282,8 @@ def main():
             check_product_inventory_unit_preflight(database)
         elif version == "009_purchase_commercial_snapshots.sql":
             check_purchase_commercial_snapshot_preflight(database)
+        elif version == "010_purchase_receipt_and_conversion_snapshots.sql":
+            check_purchase_receipt_snapshot_preflight(database)
 
         print(f"Applying: {version}")
         result = run_mysql(database, file=migration)
@@ -1671,6 +2303,8 @@ def main():
             validate_product_inventory_unit_migration(database)
         elif version == "009_purchase_commercial_snapshots.sql":
             validate_purchase_commercial_snapshot_migration(database)
+        elif version == "010_purchase_receipt_and_conversion_snapshots.sql":
+            validate_purchase_receipt_snapshot_migration(database)
 
         # Record success only after the complete SQL file succeeds.
         result = run_mysql(
