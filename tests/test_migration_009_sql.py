@@ -17,6 +17,22 @@ class TestPurchaseCommercialSnapshotMigration(unittest.TestCase):
     def setUpClass(cls):
         cls.sql = MIGRATION_PATH.read_text(encoding="utf-8")
 
+    def _constraint_definition(self, constraint_name):
+        pattern = re.compile(
+            rf"CONSTRAINT\s+{re.escape(constraint_name)}\b"
+            rf"(?P<definition>.*?)"
+            rf"(?=,\s*CONSTRAINT\b|\n\s*\);)",
+            re.DOTALL | re.IGNORECASE,
+        )
+        match = pattern.search(self.sql)
+
+        self.assertIsNotNone(
+            match,
+            f"Constraint definition not found: {constraint_name}",
+        )
+
+        return match.group("definition") if match else ""
+
     def test_creates_all_five_snapshot_tables(self):
         expected_tables = {
             "purchase_item_offer_snapshots",
@@ -143,6 +159,16 @@ class TestPurchaseCommercialSnapshotMigration(unittest.TestCase):
             "FOREIGN KEY (parent_snapshot_id, package_snapshot_id)",
             self.sql,
         )
+        self.assertRegex(
+            self._constraint_definition(
+                "fk_package_content_snapshot_parent"
+            ),
+            re.compile(
+                r"\bON\s+UPDATE\s+RESTRICT\s+"
+                r"ON\s+DELETE\s+RESTRICT\b",
+                re.IGNORECASE,
+            ),
+        )
         self.assertIn(
             "CHECK (quantity > 0)",
             self.sql,
@@ -168,6 +194,17 @@ class TestPurchaseCommercialSnapshotMigration(unittest.TestCase):
             with self.subTest(fragment=fragment):
                 self.assertIn(fragment, self.sql)
 
+        self.assertRegex(
+            self._constraint_definition(
+                "fk_purchase_financial_component_item"
+            ),
+            re.compile(
+                r"\bON\s+UPDATE\s+RESTRICT\s+"
+                r"ON\s+DELETE\s+RESTRICT\b",
+                re.IGNORECASE,
+            ),
+        )
+
     def test_financial_allocations_preserve_purchase_ownership(self):
         expected_fragments = (
             "UNIQUE (financial_component_id, purchase_item_id)",
@@ -182,10 +219,21 @@ class TestPurchaseCommercialSnapshotMigration(unittest.TestCase):
             with self.subTest(fragment=fragment):
                 self.assertIn(fragment, self.sql)
 
+        self.assertRegex(
+            self.sql,
+            re.compile(
+                r"CHECK\s*\(\s*"
+                r"allocation_basis_amount\s+IS\s+NULL\s+OR\s+"
+                r"allocation_basis_amount\s*>=\s*0\s*"
+                r"\)",
+                re.IGNORECASE,
+            ),
+        )
+
     def test_snapshot_foreign_keys_restrict_historical_deletion(self):
-        self.assertGreaterEqual(
-            self.sql.count("ON UPDATE CASCADE ON DELETE RESTRICT"),
-            8,
+        self.assertEqual(
+            self.sql.count("ON DELETE RESTRICT"),
+            9,
         )
 
     def test_migration_does_not_reference_mutable_master_tables(self):

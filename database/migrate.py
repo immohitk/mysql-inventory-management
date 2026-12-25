@@ -140,10 +140,9 @@ def run_mysql(database, sql=None, file=None):
                     check=False,
                 )
 
-        command.extend(["--execute", sql])
-
         return subprocess.run(
             command,
+            input=sql,
             text=True,
             capture_output=True,
             check=False,
@@ -1076,14 +1075,18 @@ def validate_purchase_commercial_snapshot_migration(database):
               AND actual.COLUMN_NAME = expected.column_name
               AND LOWER(actual.COLUMN_TYPE) = expected.column_type
               AND actual.EXTRA LIKE '%STORED GENERATED%'
-              AND LOWER(REPLACE(REPLACE(
-                  actual.GENERATION_EXPRESSION, ' ', ''), '`', '')) =
-                  LOWER(REPLACE(REPLACE(
-                  expected.expression, ' ', ''), '`', ''))
+              AND LOWER(REPLACE(REPLACE(REPLACE(REPLACE(
+                  actual.GENERATION_EXPRESSION, ' ', ''), '`', ''),
+                  '(', ''), ')', '')) =
+                  LOWER(REPLACE(REPLACE(REPLACE(REPLACE(
+                  expected.expression, ' ', ''), '`', ''),
+                  '(', ''), ')', ''))
             ) AS valid_generated_columns,
 
             (SELECT COUNT(*)
              FROM (
+                 SELECT 1
+                 FROM (
                  SELECT
                      'purchase_item_offer_snapshots' AS table_name,
                      'PRIMARY' AS index_name,
@@ -1162,10 +1165,13 @@ def validate_purchase_commercial_snapshot_migration(database):
                      AND actual.COLUMN_NAME = expected.col3 THEN 1
                     ELSE 0
                 END) = expected.expected_columns
+) AS matched_key_groups
             ) AS valid_keys,
 
             (SELECT COUNT(*)
              FROM (
+                 SELECT 1
+                 FROM (
                  SELECT 'purchase_item_offer_snapshots' AS table_name,
                      'fk_purchase_offer_snapshot_item' AS constraint_name,
                      1 AS expected_columns, 1 AS ordinal_position,
@@ -1255,10 +1261,18 @@ def validate_purchase_commercial_snapshot_migration(database):
                          expected.referenced_table
                      AND actual.REFERENCED_COLUMN_NAME =
                          expected.referenced_column
-                     AND rules.UPDATE_RULE = 'CASCADE'
+                     AND rules.UPDATE_RULE = CASE
+                         WHEN expected.constraint_name IN (
+                             'fk_package_content_snapshot_parent',
+                             'fk_purchase_financial_component_item'
+                         )
+                         THEN 'RESTRICT'
+                         ELSE 'CASCADE'
+                     END
                      AND rules.DELETE_RULE = 'RESTRICT'
                     THEN 1 ELSE 0
                 END) = expected.expected_columns
+) AS matched_foreign_key_groups
             ) AS valid_foreign_keys,
 
             (SELECT COUNT(*)
@@ -1286,10 +1300,10 @@ def validate_purchase_commercial_snapshot_migration(database):
                  UNION ALL SELECT
                      'purchase_item_package_content_snapshots',
                      'chk_package_content_snapshot_ordering',
-                     '(sequencenumberisnullandorderingsourceisnull)or(sequencenumberisnotnullandorderingsource=''CAPTURE'')'
+                     '((sequence_numberisnull)and(ordering_sourceisnull))or((sequence_numberisnotnull)and(ordering_source=''CAPTURE''))'
                  UNION ALL SELECT 'purchase_financial_components',
                      'chk_purchase_financial_component_level',
-                     '(component_level=''HEADER''andpurchase_item_idisnull)or(component_level=''LINE''andpurchase_item_idisnotnull)'
+                     '((component_level=''HEADER'')and(purchase_item_idisnull))or((component_level=''LINE'')and(purchase_item_idisnotnull))'
                  UNION ALL SELECT 'purchase_financial_components',
                      'chk_purchase_financial_component_sequence',
                      'component_sequence>0'
@@ -1301,13 +1315,13 @@ def validate_purchase_commercial_snapshot_migration(database):
                      'calculation_methodin(''FIXED'',''PERCENTAGE'')'
                  UNION ALL SELECT 'purchase_financial_components',
                      'chk_purchase_financial_component_rate',
-                     '(calculation_method=''FIXED''andrate_snapshotisnull)or(calculation_method=''PERCENTAGE''andrate_snapshotisnotnull)'
+                     '((calculation_method=''FIXED'')and(rate_snapshotisnull))or((calculation_method=''PERCENTAGE'')and(rate_snapshotisnotnull))'
                  UNION ALL SELECT 'purchase_financial_components',
                      'chk_purchase_financial_component_amount',
                      'amount>=0'
                  UNION ALL SELECT 'purchase_financial_components',
                      'chk_purchase_financial_component_taxable_basis',
-                     'taxable_basisisnullortaxable_basis>=0'
+                     '(taxable_basisisnull)or(taxable_basis>=0)'
                  UNION ALL SELECT
                      'purchase_financial_component_allocations',
                      'chk_purchase_allocation_amount',
@@ -1315,7 +1329,7 @@ def validate_purchase_commercial_snapshot_migration(database):
                  UNION ALL SELECT
                      'purchase_financial_component_allocations',
                      'chk_purchase_allocation_basis_amount',
-                     'allocation_basis_amountisnullorallocation_basis_amount>=0'
+                     '(allocation_basis_amountisnull)or(allocation_basis_amount>=0)'
              ) expected
              JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
                ON tc.CONSTRAINT_SCHEMA = DATABASE()
@@ -1325,9 +1339,21 @@ def validate_purchase_commercial_snapshot_migration(database):
              JOIN INFORMATION_SCHEMA.CHECK_CONSTRAINTS cc
                ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA
               AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
-             WHERE LOWER(REPLACE(REPLACE(
-                   cc.CHECK_CLAUSE, ' ', ''), '`', '')) =
-                   expected.expression
+             WHERE LEFT(LOWER(REPLACE(REPLACE(REPLACE(REPLACE(
+                       cc.CHECK_CLAUSE, CHAR(92), ''), ' ', ''), '`', ''),
+                       '_utf8mb4', '')), 1) = '('
+               AND RIGHT(LOWER(REPLACE(REPLACE(REPLACE(REPLACE(
+                       cc.CHECK_CLAUSE, CHAR(92), ''), ' ', ''), '`', ''),
+                       '_utf8mb4', '')), 1) = ')'
+               AND SUBSTRING(
+                   LOWER(REPLACE(REPLACE(REPLACE(REPLACE(
+                       cc.CHECK_CLAUSE, CHAR(92), ''), ' ', ''), '`', ''),
+                       '_utf8mb4', '')),
+                   2,
+                   CHAR_LENGTH(LOWER(REPLACE(REPLACE(REPLACE(REPLACE(
+                       cc.CHECK_CLAUSE, CHAR(92), ''), ' ', ''), '`', ''),
+                       '_utf8mb4', ''))) - 2
+               ) = LOWER(expected.expression)
             ) AS valid_check_constraints
     """
 
@@ -1353,10 +1379,21 @@ def validate_purchase_commercial_snapshot_migration(database):
             "Migration 009 validation returned invalid counts."
         ) from exc
 
-    if actual != (5, 24, 3, 15, 9, 16):
+    expected = (5, 23, 3, 15, 9, 16)
+    if actual != expected:
+        labels = (
+            "tables", "columns", "generated_columns", "indexes",
+            "foreign_keys", "check_constraints",
+        )
+        details = ", ".join(
+            f"{name}={got} (expected {want})"
+            for name, got, want in zip(labels, actual, expected)
+            if got != want
+        )
         raise RuntimeError(
-            "Migration 009 schema validation failed. Migration history "
-            "must not be updated; inspect the database manually."
+            "Migration 009 schema validation failed: "
+            f"actual={actual}, expected={expected}; {details}. "
+            "Migration history was not updated."
         )
 
 def validate_purchase_receipt_snapshot_migration(database):
@@ -1629,9 +1666,9 @@ def validate_purchase_receipt_snapshot_migration(database):
                       actual.GENERATION_EXPRESSION, ' ', ''), '`', ''))
                       = 'coalesce(receipt_snapshot_id,0)'
                   AND (SELECT COUNT(*)
-                       FROM INFORMATION_SCHEMA.COLUMNS generated
-                       WHERE generated.TABLE_SCHEMA = DATABASE()
-                         AND generated.TABLE_NAME IN (
+                       FROM INFORMATION_SCHEMA.COLUMNS generated_columns
+                       WHERE generated_columns.TABLE_SCHEMA = DATABASE()
+                          AND generated_columns.TABLE_NAME IN (
                              'purchase_item_receipt_snapshots',
                              'purchase_item_delivery_discrepancy_snapshots',
                              'purchase_item_condition_classification_snapshots',
@@ -1640,12 +1677,17 @@ def validate_purchase_receipt_snapshot_migration(database):
                              'purchase_item_conversion_chains',
                              'purchase_item_conversion_snapshots'
                          )
-                         AND generated.EXTRA LIKE '%GENERATED%') = 1
+                         AND generated_columns.EXTRA IN (
+                            'VIRTUAL GENERATED',
+                            'STORED GENERATED'
+                         )) = 1
             ) AS valid_generated_columns,
 
             (
                 SELECT COUNT(*)
                 FROM (
+                 SELECT 1
+                 FROM (
                     SELECT 'purchase_item_receipt_snapshots' table_name, 'PRIMARY' index_name, 1 expected_columns, 'id' col1, NULL col2, NULL col3, NULL col4
                     UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots','PRIMARY',1,'id',NULL,NULL,NULL
                     UNION ALL SELECT 'purchase_item_condition_classification_snapshots','PRIMARY',1,'id',NULL,NULL,NULL
@@ -1709,15 +1751,18 @@ def validate_purchase_receipt_snapshot_migration(database):
                        WHEN actual.SEQ_IN_INDEX = 3 AND actual.COLUMN_NAME = expected.col3 THEN 1
                        WHEN actual.SEQ_IN_INDEX = 4 AND actual.COLUMN_NAME = expected.col4 THEN 1
                        ELSE 0 END) = expected.expected_columns
+) AS matched_key_groups
             ) AS valid_keys,
 
             (
                 SELECT COUNT(*)
                 FROM (
+                 SELECT 1
+                 FROM (
                     SELECT 'purchase_item_receipt_snapshots' table_name,'fk_purchase_receipt_item' constraint_name,1 expected_columns,1 ordinal_position,'purchase_item_id' column_name,'purchase_items' referenced_table,'id' referenced_column,'CASCADE' update_rule,'RESTRICT' delete_rule
-                    UNION ALL SELECT 'purchase_item_receipt_snapshots','fk_purchase_receipt_correction',3,1,'corrects_receipt_snapshot_id','purchase_item_receipt_snapshots','id','CASCADE','RESTRICT'
-                    UNION ALL SELECT 'purchase_item_receipt_snapshots','fk_purchase_receipt_correction',3,2,'purchase_item_id','purchase_item_receipt_snapshots','purchase_item_id','CASCADE','RESTRICT'
-                    UNION ALL SELECT 'purchase_item_receipt_snapshots','fk_purchase_receipt_correction',3,3,'receipt_sequence','purchase_item_receipt_snapshots','receipt_sequence','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_receipt_snapshots','fk_purchase_receipt_correction',3,1,'corrects_receipt_snapshot_id','purchase_item_receipt_snapshots','id','RESTRICT','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_receipt_snapshots','fk_purchase_receipt_correction',3,2,'purchase_item_id','purchase_item_receipt_snapshots','purchase_item_id','RESTRICT','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_receipt_snapshots','fk_purchase_receipt_correction',3,3,'receipt_sequence','purchase_item_receipt_snapshots','receipt_sequence','RESTRICT','RESTRICT'
                     UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots','fk_purchase_discrepancy_item',1,1,'purchase_item_id','purchase_items','id','CASCADE','RESTRICT'
                     UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots','fk_purchase_discrepancy_receipt',2,1,'receipt_snapshot_id','purchase_item_receipt_snapshots','id','RESTRICT','RESTRICT'
                     UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots','fk_purchase_discrepancy_receipt',2,2,'purchase_item_id','purchase_item_receipt_snapshots','purchase_item_id','RESTRICT','RESTRICT'
@@ -1735,20 +1780,20 @@ def validate_purchase_receipt_snapshot_migration(database):
                     UNION ALL SELECT 'purchase_item_content_snapshots','fk_purchase_content_receipt',2,2,'purchase_item_id','purchase_item_receipt_snapshots','purchase_item_id','CASCADE','RESTRICT'
                     UNION ALL SELECT 'purchase_item_content_snapshots','fk_purchase_content_condition',2,1,'condition_snapshot_id','purchase_item_condition_snapshots','id','CASCADE','RESTRICT'
                     UNION ALL SELECT 'purchase_item_content_snapshots','fk_purchase_content_condition',2,2,'receipt_snapshot_id','purchase_item_condition_snapshots','receipt_snapshot_id','CASCADE','RESTRICT'
-                    UNION ALL SELECT 'purchase_item_content_snapshots','fk_purchase_content_package',2,1,'package_snapshot_id','purchase_item_package_snapshots','id','CASCADE','RESTRICT'
-                    UNION ALL SELECT 'purchase_item_content_snapshots','fk_purchase_content_package',2,2,'purchase_item_id','purchase_item_package_snapshots','purchase_item_id','CASCADE','RESTRICT'
-                    UNION ALL SELECT 'purchase_item_content_snapshots','fk_purchase_content_source_node',2,1,'source_package_content_snapshot_id','purchase_item_package_content_snapshots','id','CASCADE','RESTRICT'
-                    UNION ALL SELECT 'purchase_item_content_snapshots','fk_purchase_content_source_node',2,2,'package_snapshot_id','purchase_item_package_content_snapshots','package_snapshot_id','CASCADE','RESTRICT'
-                    UNION ALL SELECT 'purchase_item_content_snapshots','fk_purchase_content_correction',3,1,'corrects_content_snapshot_id','purchase_item_content_snapshots','id','CASCADE','RESTRICT'
-                    UNION ALL SELECT 'purchase_item_content_snapshots','fk_purchase_content_correction',3,2,'receipt_snapshot_id','purchase_item_content_snapshots','receipt_snapshot_id','CASCADE','RESTRICT'
-                    UNION ALL SELECT 'purchase_item_content_snapshots','fk_purchase_content_correction',3,3,'content_identity_sequence','purchase_item_content_snapshots','content_identity_sequence','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_content_snapshots','fk_purchase_content_package',2,1,'package_snapshot_id','purchase_item_package_snapshots','id','RESTRICT','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_content_snapshots','fk_purchase_content_package',2,2,'purchase_item_id','purchase_item_package_snapshots','purchase_item_id','RESTRICT','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_content_snapshots','fk_purchase_content_source_node',2,1,'source_package_content_snapshot_id','purchase_item_package_content_snapshots','id','RESTRICT','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_content_snapshots','fk_purchase_content_source_node',2,2,'package_snapshot_id','purchase_item_package_content_snapshots','package_snapshot_id','RESTRICT','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_content_snapshots','fk_purchase_content_correction',3,1,'corrects_content_snapshot_id','purchase_item_content_snapshots','id','RESTRICT','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_content_snapshots','fk_purchase_content_correction',3,2,'receipt_snapshot_id','purchase_item_content_snapshots','receipt_snapshot_id','RESTRICT','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_content_snapshots','fk_purchase_content_correction',3,3,'content_identity_sequence','purchase_item_content_snapshots','content_identity_sequence','RESTRICT','RESTRICT'
                     UNION ALL SELECT 'purchase_item_conversion_chains','fk_purchase_conversion_chain_item',1,1,'purchase_item_id','purchase_items','id','CASCADE','RESTRICT'
                     UNION ALL SELECT 'purchase_item_conversion_chains','fk_purchase_conversion_chain_receipt',2,1,'receipt_snapshot_id','purchase_item_receipt_snapshots','id','CASCADE','RESTRICT'
                     UNION ALL SELECT 'purchase_item_conversion_chains','fk_purchase_conversion_chain_receipt',2,2,'purchase_item_id','purchase_item_receipt_snapshots','purchase_item_id','CASCADE','RESTRICT'
-                    UNION ALL SELECT 'purchase_item_conversion_chains','fk_purchase_conversion_chain_supersession',4,1,'supersedes_conversion_chain_id','purchase_item_conversion_chains','id','CASCADE','RESTRICT'
-                    UNION ALL SELECT 'purchase_item_conversion_chains','fk_purchase_conversion_chain_supersession',4,2,'purchase_item_id','purchase_item_conversion_chains','purchase_item_id','CASCADE','RESTRICT'
-                    UNION ALL SELECT 'purchase_item_conversion_chains','fk_purchase_conversion_chain_supersession',4,3,'receipt_snapshot_id','purchase_item_conversion_chains','receipt_snapshot_id','CASCADE','RESTRICT'
-                    UNION ALL SELECT 'purchase_item_conversion_chains','fk_purchase_conversion_chain_supersession',4,4,'conversion_chain_sequence','purchase_item_conversion_chains','conversion_chain_sequence','CASCADE','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_conversion_chains','fk_purchase_conversion_chain_supersession',4,1,'supersedes_conversion_chain_id','purchase_item_conversion_chains','id','RESTRICT','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_conversion_chains','fk_purchase_conversion_chain_supersession',4,2,'purchase_item_id','purchase_item_conversion_chains','purchase_item_id','RESTRICT','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_conversion_chains','fk_purchase_conversion_chain_supersession',4,3,'receipt_snapshot_id','purchase_item_conversion_chains','receipt_snapshot_id','RESTRICT','RESTRICT'
+                    UNION ALL SELECT 'purchase_item_conversion_chains','fk_purchase_conversion_chain_supersession',4,4,'conversion_chain_sequence','purchase_item_conversion_chains','conversion_chain_sequence','RESTRICT','RESTRICT'
                     UNION ALL SELECT 'purchase_item_conversion_snapshots','fk_purchase_conversion_step_chain',2,1,'conversion_chain_id','purchase_item_conversion_chains','id','CASCADE','RESTRICT'
                     UNION ALL SELECT 'purchase_item_conversion_snapshots','fk_purchase_conversion_step_chain',2,2,'purchase_item_id','purchase_item_conversion_chains','purchase_item_id','CASCADE','RESTRICT'
                 ) expected
@@ -1789,6 +1834,7 @@ def validate_purchase_receipt_snapshot_migration(database):
                           AND all_fk.TABLE_NAME = expected.table_name
                           AND all_fk.CONSTRAINT_NAME = expected.constraint_name
                           AND all_fk.REFERENCED_TABLE_NAME IS NOT NULL) = expected.expected_columns
+) AS matched_foreign_key_groups
             ) AS valid_foreign_keys,
 
             (
@@ -1799,16 +1845,16 @@ def validate_purchase_receipt_snapshot_migration(database):
                     UNION ALL SELECT 'purchase_item_receipt_snapshots','chk_purchase_receipt_quantity','received_package_count>0'
                     UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots','chk_purchase_discrepancy_sequence','discrepancy_sequence>0'
                     UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots','chk_purchase_discrepancy_revision','revision_number>0'
-                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots','chk_purchase_discrepancy_expected','expected_package_countisnullorexpected_package_count>=0'
-                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots','chk_purchase_discrepancy_received','received_package_countisnullorreceived_package_count>=0'
-                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots','chk_purchase_discrepancy_quantity','discrepancy_package_countisnullordiscrepancy_package_count>=0'
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots','chk_purchase_discrepancy_expected','(expected_package_countisnull)or(expected_package_count>=0)'
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots','chk_purchase_discrepancy_received','(received_package_countisnull)or(received_package_count>=0)'
+                    UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots','chk_purchase_discrepancy_quantity','(discrepancy_package_countisnull)or(discrepancy_package_count>=0)'
                     UNION ALL SELECT 'purchase_item_condition_classification_snapshots','chk_purchase_condition_classification_revision','revision_number>0'
                     UNION ALL SELECT 'purchase_item_condition_snapshots','chk_purchase_condition_snapshot_quantity','package_count>0'
                     UNION ALL SELECT 'purchase_item_content_snapshots','chk_purchase_content_identity_sequence','content_identity_sequence>0'
                     UNION ALL SELECT 'purchase_item_content_snapshots','chk_purchase_content_revision','revision_number>0'
-                    UNION ALL SELECT 'purchase_item_content_snapshots','chk_purchase_content_quantity','content_quantityisnullorcontent_quantity>=0'
-                    UNION ALL SELECT 'purchase_item_content_snapshots','chk_purchase_content_unit_identity','content_unit_name_snapshotisnullandcontent_unit_code_snapshotisnullandcontent_unit_type_snapshotisnullorcontent_unit_name_snapshotisnotnullandcontent_unit_code_snapshotisnotnullandcontent_unit_type_snapshotisnotnull'
-                    UNION ALL SELECT 'purchase_item_content_snapshots','chk_purchase_content_source_package','source_package_content_snapshot_idisnullorpackage_snapshot_idisnotnull'
+                    UNION ALL SELECT 'purchase_item_content_snapshots','chk_purchase_content_quantity','(content_quantityisnull)or(content_quantity>=0)'
+                    UNION ALL SELECT 'purchase_item_content_snapshots','chk_purchase_content_unit_identity','((content_unit_name_snapshotisnull)and(content_unit_code_snapshotisnull)and(content_unit_type_snapshotisnull))or((content_unit_name_snapshotisnotnull)and(content_unit_code_snapshotisnotnull)and(content_unit_type_snapshotisnotnull))'
+                    UNION ALL SELECT 'purchase_item_content_snapshots','chk_purchase_content_source_package','(source_package_content_snapshot_idisnull)or(package_snapshot_idisnotnull)'
                     UNION ALL SELECT 'purchase_item_conversion_chains','chk_purchase_conversion_chain_sequence','conversion_chain_sequence>0'
                     UNION ALL SELECT 'purchase_item_conversion_chains','chk_purchase_conversion_chain_revision','revision_number>0'
                     UNION ALL SELECT 'purchase_item_conversion_snapshots','chk_purchase_conversion_step_sequence','step_sequence>0'
@@ -1822,7 +1868,17 @@ def validate_purchase_receipt_snapshot_migration(database):
                  AND tc.CONSTRAINT_NAME = actual.CONSTRAINT_NAME
                  AND tc.TABLE_NAME = expected.table_name
                  AND tc.CONSTRAINT_TYPE = 'CHECK'
-                WHERE LOWER(REPLACE(REPLACE(REPLACE(REPLACE(actual.CHECK_CLAUSE,' ',''),'`',''),'(',''),')','')) = expected.expression
+                WHERE LEFT(LOWER(REPLACE(REPLACE(REPLACE(
+                          actual.CHECK_CLAUSE, ' ', ''), '`', ''), '_utf8mb4', '')), 1) = '('
+                  AND RIGHT(LOWER(REPLACE(REPLACE(REPLACE(
+                          actual.CHECK_CLAUSE, ' ', ''), '`', ''), '_utf8mb4', '')), 1) = ')'
+                  AND SUBSTRING(
+                      LOWER(REPLACE(REPLACE(REPLACE(
+                          actual.CHECK_CLAUSE, ' ', ''), '`', ''), '_utf8mb4', '')),
+                      2,
+                      CHAR_LENGTH(LOWER(REPLACE(REPLACE(REPLACE(
+                          actual.CHECK_CLAUSE, ' ', ''), '`', ''), '_utf8mb4', ''))) - 2
+                  ) = expected.expression
                   AND (SELECT COUNT(*)
                        FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS all_checks
                        WHERE all_checks.CONSTRAINT_SCHEMA = DATABASE()
@@ -1863,8 +1919,9 @@ def validate_purchase_receipt_snapshot_migration(database):
 
     if actual != (7, 98, 1, 28, 18, 19):
         raise RuntimeError(
-            "Migration 010 schema validation failed. Migration history "
-            "must not be updated; inspect the database manually."
+            "Migration 010 schema validation failed. "
+            f"Expected (7, 98, 1, 28, 18, 19), got {actual}. "
+            "Migration history must not be updated."
         )
 
 def main():

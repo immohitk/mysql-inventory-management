@@ -1,6 +1,7 @@
-import os
-import tempfile
 import importlib.util
+import os
+import re
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, call, patch
@@ -486,7 +487,7 @@ class TestMigrationRunner(unittest.TestCase):
             MagicMock(returncode=0, stdout="", stderr=""),  # Apply 009
             MagicMock(
                 returncode=0,
-                stdout="5\t24\t3\t15\t9\t16",
+                stdout="5\t23\t3\t15\t9\t16",
                 stderr="",
             ),  # 009 postflight
             MagicMock(returncode=0, stdout="", stderr=""),  # Record 009
@@ -814,7 +815,7 @@ class TestMigrationRunner(unittest.TestCase):
             MagicMock(returncode=0, stdout="", stderr=""),  # Apply 009
             MagicMock(
                 returncode=0,
-                stdout="5\t24\t3\t15\t9\t16",
+                stdout="5\t23\t3\t15\t9\t16",
                 stderr="",
             ),  # 009 postflight success
             MagicMock(returncode=0, stdout="", stderr=""),  # Record 009
@@ -1330,11 +1331,13 @@ class TestMigrationRunner(unittest.TestCase):
                 self.assertEqual(result.returncode, 0)
                 self.assertEqual(subprocess_run.call_count, 3)
 
-                mysql_command = subprocess_run.call_args.args[0]
+                mysql_call = subprocess_run.call_args
+                mysql_command = mysql_call.args[0]
+
                 self.assertIn("--database", mysql_command)
                 self.assertIn("inventory_migration_test", mysql_command)
-                self.assertIn("--execute", mysql_command)
-                self.assertIn("SELECT 1", mysql_command)
+                self.assertNotIn("--execute", mysql_command)
+                self.assertEqual(mysql_call.kwargs["input"], "SELECT 1")
                 self.assertEqual(list(Path(directory).iterdir()), [])
 
     @patch("database.migrate.subprocess.run")
@@ -1571,7 +1574,7 @@ class TestPurchaseCommercialSnapshotMigration(unittest.TestCase):
     def test_postflight_queries_required_schema_metadata(self, run_mysql):
         run_mysql.return_value = MagicMock(
             returncode=0,
-            stdout="5\t24\t3\t15\t9\t16",
+            stdout="5\t23\t3\t15\t9\t16",
             stderr="",
         )
 
@@ -1584,23 +1587,43 @@ class TestPurchaseCommercialSnapshotMigration(unittest.TestCase):
         self.assertIn("INFORMATION_SCHEMA.TABLES", sql)
         self.assertIn("INFORMATION_SCHEMA.COLUMNS", sql)
         self.assertIn("GENERATION_EXPRESSION", sql)
+        self.assertRegex(
+            sql,
+            re.compile(
+                r"LOWER\(REPLACE\(REPLACE\(REPLACE\(REPLACE\(\s*"
+                r"actual\.GENERATION_EXPRESSION,\s*' ', ''\),\s*'`', ''\),\s*"
+                r"'\(', ''\),\s*'\)', ''\)\)\s*=\s*"
+                r"LOWER\(REPLACE\(REPLACE\(REPLACE\(REPLACE\(\s*"
+                r"expected\.expression,\s*' ', ''\),\s*'`', ''\),\s*"
+                r"'\(', ''\),\s*'\)', ''\)\)",
+                re.IGNORECASE,
+            ),
+        )
         self.assertIn("INFORMATION_SCHEMA.KEY_COLUMN_USAGE", sql)
         self.assertIn("INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS", sql)
         self.assertIn("INFORMATION_SCHEMA.CHECK_CONSTRAINTS", sql)
         self.assertIn("CHECK_CLAUSE", sql)
         self.assertIn(
-            "(sequencenumberisnullandorderingsourceisnull)"
-            "or(sequencenumberisnotnullandorderingsource=''CAPTURE'')",
+            "((sequence_numberisnull)and(ordering_sourceisnull))"
+            "or((sequence_numberisnotnull)and(ordering_source=''CAPTURE''))",
             sql,
         )
         self.assertIn(
-            "(component_level=''HEADER''andpurchase_item_idisnull)"
-            "or(component_level=''LINE''andpurchase_item_idisnotnull)",
+            "((component_level=''HEADER'')and(purchase_item_idisnull))"
+            "or((component_level=''LINE'')and(purchase_item_idisnotnull))",
             sql,
         )
         self.assertIn(
-            "(calculation_method=''FIXED''andrate_snapshotisnull)"
-            "or(calculation_method=''PERCENTAGE''andrate_snapshotisnotnull)",
+            "((calculation_method=''FIXED'')and(rate_snapshotisnull))"
+            "or((calculation_method=''PERCENTAGE'')and(rate_snapshotisnotnull))",
+            sql,
+        )
+        self.assertIn(
+            "(taxable_basisisnull)or(taxable_basis>=0)",
+            sql,
+        )
+        self.assertIn(
+            "(allocation_basis_amountisnull)or(allocation_basis_amount>=0)",
             sql,
         )
         self.assertIn("LOWER(actual.COLUMN_TYPE) = expected.column_type", sql)

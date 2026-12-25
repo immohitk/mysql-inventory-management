@@ -46,7 +46,7 @@ CREATE TABLE purchase_item_receipt_snapshots (
             purchase_item_id,
             receipt_sequence
         )
-        ON UPDATE CASCADE ON DELETE RESTRICT,
+        ON UPDATE RESTRICT ON DELETE RESTRICT,
 
     CONSTRAINT chk_purchase_receipt_sequence
         CHECK (receipt_sequence > 0),
@@ -293,9 +293,8 @@ CREATE TABLE purchase_item_content_snapshots (
 
     CONSTRAINT fk_purchase_content_package
         FOREIGN KEY (package_snapshot_id, purchase_item_id)
-        REFERENCES purchase_item_package_snapshots
-            (id, purchase_item_id)
-        ON UPDATE CASCADE ON DELETE RESTRICT,
+        REFERENCES purchase_item_package_snapshots (id, purchase_item_id)
+        ON UPDATE RESTRICT ON DELETE RESTRICT,
 
     CONSTRAINT fk_purchase_content_source_node
         FOREIGN KEY (
@@ -304,7 +303,7 @@ CREATE TABLE purchase_item_content_snapshots (
         )
         REFERENCES purchase_item_package_content_snapshots
             (id, package_snapshot_id)
-        ON UPDATE CASCADE ON DELETE RESTRICT,
+        ON UPDATE RESTRICT ON DELETE RESTRICT,
 
     CONSTRAINT fk_purchase_content_correction
         FOREIGN KEY (
@@ -317,7 +316,7 @@ CREATE TABLE purchase_item_content_snapshots (
             receipt_snapshot_id,
             content_identity_sequence
         )
-        ON UPDATE CASCADE ON DELETE RESTRICT,
+        ON UPDATE RESTRICT ON DELETE RESTRICT,
 
     CONSTRAINT chk_purchase_content_identity_sequence
         CHECK (content_identity_sequence > 0),
@@ -434,7 +433,7 @@ CREATE TABLE purchase_item_conversion_chains (
             receipt_snapshot_id,
             conversion_chain_sequence
         )
-        ON UPDATE CASCADE ON DELETE RESTRICT,
+        ON UPDATE RESTRICT ON DELETE RESTRICT,
 
     CONSTRAINT chk_purchase_conversion_chain_sequence
         CHECK (conversion_chain_sequence > 0),

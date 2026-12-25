@@ -122,7 +122,7 @@ CREATE TABLE purchase_item_package_content_snapshots (
     CONSTRAINT fk_package_content_snapshot_parent
         FOREIGN KEY (parent_snapshot_id, package_snapshot_id)
         REFERENCES purchase_item_package_content_snapshots(id, package_snapshot_id)
-        ON UPDATE CASCADE ON DELETE RESTRICT,
+        ON UPDATE RESTRICT ON DELETE RESTRICT,
 
     CONSTRAINT chk_package_content_snapshot_quantity
         CHECK (quantity > 0),
@@ -197,7 +197,7 @@ CREATE TABLE purchase_financial_components (
     CONSTRAINT fk_purchase_financial_component_item
         FOREIGN KEY (purchase_item_id, purchase_id)
         REFERENCES purchase_items(id, purchase_id)
-        ON UPDATE CASCADE ON DELETE RESTRICT,
+        ON UPDATE RESTRICT ON DELETE RESTRICT,
 
     CONSTRAINT chk_purchase_financial_component_level
         CHECK (
