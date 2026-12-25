@@ -67,7 +67,7 @@ CREATE TABLE purchase_item_delivery_discrepancy_snapshots (
     discrepancy_scope_id INT UNSIGNED
         GENERATED ALWAYS AS (
             COALESCE(receipt_snapshot_id, 0)
-        ) STORED,
+        ) STORED NOT NULL,
 
     discrepancy_sequence INT UNSIGNED NOT NULL,
     revision_number INT UNSIGNED NOT NULL,

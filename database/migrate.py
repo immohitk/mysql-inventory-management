@@ -1413,7 +1413,7 @@ def validate_purchase_receipt_snapshot_migration(database):
                     UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots',
                            'receipt_snapshot_id', 'int unsigned', 'YES', NULL
                     UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots',
-                           'discrepancy_scope_id', 'int unsigned', 'YES', NULL
+                           'discrepancy_scope_id', 'int unsigned', 'NO', NULL
                     UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots',
                            'discrepancy_sequence', 'int unsigned', 'NO', NULL
                     UNION ALL SELECT 'purchase_item_delivery_discrepancy_snapshots',
@@ -1623,7 +1623,7 @@ def validate_purchase_receipt_snapshot_migration(database):
                       'purchase_item_delivery_discrepancy_snapshots'
                   AND actual.COLUMN_NAME = 'discrepancy_scope_id'
                   AND LOWER(actual.COLUMN_TYPE) = 'int unsigned'
-                  AND actual.IS_NULLABLE = 'YES'
+                  AND actual.IS_NULLABLE = 'NO'
                   AND actual.EXTRA = 'STORED GENERATED'
                   AND LOWER(REPLACE(REPLACE(
                       actual.GENERATION_EXPRESSION, ' ', ''), '`', ''))

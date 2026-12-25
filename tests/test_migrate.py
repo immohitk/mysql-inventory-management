@@ -1716,6 +1716,18 @@ class TestPurchaseReceiptSnapshotMigration(unittest.TestCase):
         self.assertIn("INFORMATION_SCHEMA.TABLES", sql)
         self.assertIn("INFORMATION_SCHEMA.COLUMNS", sql)
         self.assertIn("GENERATION_EXPRESSION", sql)
+        self.assertIn(
+            "actual.COLUMN_NAME = 'discrepancy_scope_id'",
+            sql,
+        )
+        self.assertIn(
+            "AND actual.IS_NULLABLE = 'NO'",
+            sql,
+        )
+        self.assertIn(
+            "AND actual.EXTRA = 'STORED GENERATED'",
+            sql,
+        )
         self.assertIn("INFORMATION_SCHEMA.STATISTICS", sql)
         self.assertIn("INFORMATION_SCHEMA.KEY_COLUMN_USAGE", sql)
         self.assertIn(
