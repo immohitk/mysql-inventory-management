@@ -289,6 +289,13 @@ class TestMigrationRunner(unittest.TestCase):
             stderr="",
         )
 
+    def clean_supplier_offer_review_history_inspection(self):
+        return MagicMock(
+            returncode=0,
+            stdout="0\t0\t0\t0\t0\t0\t0",
+            stderr="",
+        )
+
     @patch("database.migrate.run_mysql")
     def test_rejects_protected_database_before_sql(self, run_mysql):
         with self.assertRaises(SystemExit) as error:
@@ -433,6 +440,7 @@ class TestMigrationRunner(unittest.TestCase):
                 stderr="",
             ),
             self.successful_schema_inspection(),
+            self.clean_supplier_offer_review_history_inspection(),
             MagicMock(returncode=0, stdout="", stderr=""),  # History table
             MagicMock(returncode=0, stdout="1", stderr=""),  # 001 recorded
             MagicMock(returncode=0, stdout="0", stderr=""),  # 002 not recorded
@@ -504,6 +512,25 @@ class TestMigrationRunner(unittest.TestCase):
                 stderr="",
             ),  # 010 postflight validation
             MagicMock(returncode=0, stdout="", stderr=""),  # Record 010
+            MagicMock(returncode=0, stdout="0", stderr=""),  # 011 not recorded
+            self.clean_supplier_offer_review_history_inspection(),  # 011 artifact preflight
+            MagicMock(
+                returncode=0,
+                stdout="2\t9\t10\t7\t3\t4\t3\t0",
+                stderr="",
+            ),  # 011 source-schema preflight
+            MagicMock(returncode=0, stdout="", stderr=""),  # Apply 011
+            MagicMock(
+                returncode=0,
+                stdout="1\t1\t12\t1\t1\t1\t3\t3\t0",
+                stderr="",
+            ),  # 011 schema postflight validation
+            MagicMock(
+                returncode=0,
+                stdout="0\t0",
+                stderr="",
+            ),  # 011 backfill postflight validation
+            MagicMock(returncode=0, stdout="", stderr=""),  # Record 011
         ]
 
         with patch(
@@ -530,7 +557,114 @@ class TestMigrationRunner(unittest.TestCase):
                 "008_product_inventory_units.sql",
                 "009_purchase_commercial_snapshots.sql",
                 "010_purchase_receipt_and_conversion_snapshots.sql",
+                "011_supplier_offer_review_history.sql",
             ],
+        )
+
+        migration_011_schema_validation_calls = [
+            invocation
+            for invocation in run_mysql.call_args_list
+            if len(invocation.args) >= 2
+            and isinstance(invocation.args[1], str)
+            and "exact_history_index" in invocation.args[1]
+            and "expected_clause" in invocation.args[1]
+            and "trigger_rows" in invocation.args[1]
+        ]
+        self.assertEqual(len(migration_011_schema_validation_calls), 1)
+        migration_011_schema_sql = (
+            migration_011_schema_validation_calls[0].args[1]
+        )
+        self.assertIn("INFORMATION_SCHEMA.CHECK_CONSTRAINTS", migration_011_schema_sql)
+        self.assertIn("INFORMATION_SCHEMA.TRIGGERS", migration_011_schema_sql)
+
+    @patch("database.migrate.validate_supplier_offer_review_history_backfill")
+    @patch("database.migrate.validate_supplier_offer_review_history_schema")
+    @patch(
+        "database.migrate.inspect_supplier_offer_review_history_state",
+        return_value=True,
+    )
+    @patch("database.migrate.run_mysql")
+    def test_recovers_completed_011_without_reexecuting_sql(
+        self,
+        run_mysql,
+        inspect_state,
+        validate_schema,
+        validate_backfill,
+    ):
+        run_mysql.side_effect = [
+            MagicMock(
+                returncode=0,
+                stdout="inventory_migration_test\tinventory_test_v043@localhost",
+                stderr="",
+            ),
+            MagicMock(
+                returncode=0,
+                stdout=(
+                    "categories\n"
+                    "products\n"
+                    "purchase_items\n"
+                    "purchases\n"
+                    "sale_items\n"
+                    "sales\n"
+                    "suppliers\n"
+                    "schema_migrations\n"
+                    "supplier_offer_review_history\n"
+                ),
+                stderr="",
+            ),
+            MagicMock(
+                returncode=0,
+                stdout=(
+                    "version\tvarchar\t255\tNO\tPRI\t\n"
+                    "applied_at\ttimestamp\t\tNO\t\tCURRENT_TIMESTAMP\n"
+                ),
+                stderr="",
+            ),
+            MagicMock(returncode=0, stdout="", stderr=""),
+            MagicMock(returncode=0, stdout="", stderr=""),
+            MagicMock(returncode=0, stdout="0", stderr=""),
+            MagicMock(returncode=0, stdout="", stderr=""),
+        ]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            migration_dir = Path(temp_dir)
+            migration_file = (
+                migration_dir / "011_supplier_offer_review_history.sql"
+            )
+            migration_file.write_text("-- Recovery test fixture\n")
+
+            with patch(
+                "database.migrate.MIGRATIONS_DIR",
+                migration_dir,
+            ):
+                self.run_main()
+
+        # Artifact inspection occurs before history checks,
+        # during missing-history consistency checks,
+        # and immediately before recovery.
+        self.assertEqual(inspect_state.call_count, 3)
+
+        validate_schema.assert_called_once_with(
+            "inventory_migration_test"
+        )
+        validate_backfill.assert_called_once_with(
+            "inventory_migration_test"
+        )
+
+        # The migration SQL file must never be executed again.
+        applied_files = [
+            invocation.kwargs["file"]
+            for invocation in run_mysql.call_args_list
+            if invocation.kwargs.get("file") is not None
+        ]
+        self.assertEqual(applied_files, [])
+
+        # Recovery must record Migration 011.
+        final_sql = run_mysql.call_args_list[-1].args[1]
+        self.assertIn("INSERT INTO schema_migrations", final_sql)
+        self.assertIn(
+            "011_supplier_offer_review_history.sql",
+            final_sql,
         )
 
     @patch("database.migrate.run_mysql")
@@ -542,6 +676,7 @@ class TestMigrationRunner(unittest.TestCase):
                 stderr="",
             ),
             self.successful_schema_inspection(),
+            self.clean_supplier_offer_review_history_inspection(),
             MagicMock(returncode=0, stdout="", stderr=""),  # History table
             MagicMock(returncode=0, stdout="0", stderr=""),  # Not recorded
             MagicMock(
@@ -560,7 +695,7 @@ class TestMigrationRunner(unittest.TestCase):
             ):
                 self.run_main()
 
-        self.assertEqual(run_mysql.call_count, 5)
+        self.assertEqual(run_mysql.call_count, 6)
 
     @patch("database.migrate.run_mysql")
     def test_does_not_record_008_when_postflight_validation_fails(
@@ -576,6 +711,7 @@ class TestMigrationRunner(unittest.TestCase):
                 stderr="",
             ),
             self.successful_schema_inspection(),
+            self.clean_supplier_offer_review_history_inspection(),
             MagicMock(returncode=0, stdout="", stderr=""),  # History table
             MagicMock(returncode=0, stdout="1", stderr=""),  # 001 recorded
             MagicMock(returncode=0, stdout="0", stderr=""),  # 002 not recorded
@@ -639,7 +775,7 @@ class TestMigrationRunner(unittest.TestCase):
             ):
                 self.run_main()
 
-        self.assertEqual(run_mysql.call_count, 30)
+        self.assertEqual(run_mysql.call_count, 31)
 
         final_call = run_mysql.call_args_list[-1]
         self.assertIn("INFORMATION_SCHEMA.COLUMNS", str(final_call))
@@ -658,6 +794,7 @@ class TestMigrationRunner(unittest.TestCase):
                 stderr="",
             ),
             self.successful_schema_inspection(),
+            self.clean_supplier_offer_review_history_inspection(),
             MagicMock(returncode=0, stdout="", stderr=""),  # History table
             MagicMock(returncode=0, stdout="1", stderr=""),  # 001 recorded
             MagicMock(returncode=0, stdout="0", stderr=""),  # 002 not recorded
@@ -734,7 +871,7 @@ class TestMigrationRunner(unittest.TestCase):
             ):
                 self.run_main()
 
-        self.assertEqual(run_mysql.call_count, 35)
+        self.assertEqual(run_mysql.call_count, 36)
 
         final_call = run_mysql.call_args_list[-1]
         self.assertIn("INFORMATION_SCHEMA.CHECK_CONSTRAINTS", str(final_call))
@@ -753,6 +890,7 @@ class TestMigrationRunner(unittest.TestCase):
                 stderr="",
             ),
             self.successful_schema_inspection(),
+            self.clean_supplier_offer_review_history_inspection(),
             MagicMock(returncode=0, stdout="", stderr=""),  # History table
             MagicMock(returncode=0, stdout="1", stderr=""),  # 001 recorded
             MagicMock(returncode=0, stdout="0", stderr=""),  # 002 not recorded
@@ -842,7 +980,7 @@ class TestMigrationRunner(unittest.TestCase):
             ):
                 self.run_main()
 
-        self.assertEqual(run_mysql.call_count, 40)
+        self.assertEqual(run_mysql.call_count, 41)
 
         final_call = run_mysql.call_args_list[-1]
         self.assertIn("INFORMATION_SCHEMA.CHECK_CONSTRAINTS", str(final_call))
@@ -856,6 +994,7 @@ class TestMigrationRunner(unittest.TestCase):
                 stderr="",
             ),
             self.successful_schema_inspection(),
+            self.clean_supplier_offer_review_history_inspection(),
             MagicMock(returncode=0, stdout="", stderr=""),
             MagicMock(returncode=0, stdout="0", stderr=""),
             MagicMock(returncode=0, stdout="", stderr=""),
@@ -872,7 +1011,7 @@ class TestMigrationRunner(unittest.TestCase):
             ):
                 self.run_main()
 
-        self.assertEqual(run_mysql.call_count, 6)
+        self.assertEqual(run_mysql.call_count, 7)
 
     @patch("database.migrate.run_mysql")
     def test_reports_empty_migrations_directory(self, run_mysql):
@@ -883,6 +1022,7 @@ class TestMigrationRunner(unittest.TestCase):
                 stderr="",
             ),
             self.successful_schema_inspection(),
+            self.clean_supplier_offer_review_history_inspection(),
             MagicMock(returncode=0, stdout="", stderr=""),
         ]
 
@@ -899,6 +1039,7 @@ class TestMigrationRunner(unittest.TestCase):
                 stderr="",
             ),
             self.successful_schema_inspection(),
+            self.clean_supplier_offer_review_history_inspection(),
         ]
 
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -976,9 +1117,10 @@ class TestMigrationRunner(unittest.TestCase):
                 ),
                 stderr="",
             ),
+            self.clean_supplier_offer_review_history_inspection(),
             MagicMock(
                 returncode=0,
-                stdout="version\tvarchar\t255\tNO\tPRI\t\n",
+              stdout="version\tvarchar\t255\tNO\tPRI\t\n",
                 stderr="",
             ),
         ]
@@ -988,7 +1130,7 @@ class TestMigrationRunner(unittest.TestCase):
                 self.run_main()
 
         self.assertEqual(error.exception.code, 2)
-        self.assertEqual(run_mysql.call_count, 3)
+        self.assertEqual(run_mysql.call_count, 4)
         self.assertIn("applied_at", str(stderr.write.call_args_list))
 
     @patch("database.migrate.run_mysql")
@@ -1097,6 +1239,7 @@ class TestMigrationRunner(unittest.TestCase):
                 ),
                 stderr="",
             ),
+            self.clean_supplier_offer_review_history_inspection(),
         ]
 
         with patch("sys.stderr"):
@@ -1104,7 +1247,7 @@ class TestMigrationRunner(unittest.TestCase):
                 self.run_main()
 
         self.assertEqual(error.exception.code, 2)
-        self.assertEqual(run_mysql.call_count, 2)
+        self.assertEqual(run_mysql.call_count, 3)
 
     @patch("database.migrate.run_mysql")
     def test_rejects_unknown_recorded_migration(self, run_mysql):
@@ -1957,6 +2100,441 @@ class TestProductInventoryUnitMigration(unittest.TestCase):
                 "inventory_migration_test"
             )
 
+    @patch("database.migrate.run_mysql")
+    def test_migration_011_schema_accepts_valid_result(self, run_mysql):
+        run_mysql.return_value = MagicMock(
+            returncode=0,
+            stdout="1\t1\t12\t1\t1\t1\t3\t3\t0",
+            stderr="",
+        )
+
+        migrate.validate_supplier_offer_review_history_schema(
+            "inventory_migration_test"
+        )
+
+        run_mysql.assert_called_once()
+        sql = run_mysql.call_args.args[1]
+        self.assertIn("INFORMATION_SCHEMA.COLUMNS", sql)
+        self.assertIn("INFORMATION_SCHEMA.CHECK_CONSTRAINTS", sql)
+        self.assertIn("INFORMATION_SCHEMA.TRIGGERS", sql)
+
+    def test_migration_011_schema_rejects_invalid_counts(self):
+        invalid_results = (
+            "0\t1\t12\t1\t1\t1\t3\t3\t0",
+            "1\t0\t12\t1\t1\t1\t3\t3\t0",
+            "1\t1\t11\t1\t1\t1\t3\t3\t0",
+            "1\t1\t12\t0\t1\t1\t3\t3\t0",
+            "1\t1\t12\t1\t0\t1\t3\t3\t0",
+            "1\t1\t12\t1\t1\t0\t3\t3\t0",
+            "1\t1\t12\t1\t1\t1\t2\t3\t0",
+            "1\t1\t12\t1\t1\t1\t3\t2\t0",
+            "1\t1\t12\t1\t1\t1\t3\t3\t1",
+        )
+
+        for output in invalid_results:
+            with self.subTest(output=output):
+                with patch(
+                    "database.migrate.run_mysql",
+                    return_value=MagicMock(
+                        returncode=0,
+                        stdout=output,
+                        stderr="",
+                    ),
+                ):
+                    with self.assertRaisesRegex(
+                        RuntimeError,
+                        "schema validation failed",
+                    ):
+                        migrate.validate_supplier_offer_review_history_schema(
+                            "inventory_migration_test"
+                        )
+
+    @patch("database.migrate.run_mysql")
+    def test_migration_011_schema_rejects_mysql_failure(self, run_mysql):
+        run_mysql.return_value = MagicMock(
+            returncode=1,
+            stdout="",
+            stderr="simulated MySQL failure",
+        )
+
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "schema validation failed",
+        ):
+            migrate.validate_supplier_offer_review_history_schema(
+                "inventory_migration_test"
+            )
+
+    @patch("database.migrate.run_mysql")
+    def test_migration_011_schema_rejects_unexpected_result(self, run_mysql):
+        run_mysql.return_value = MagicMock(
+            returncode=0,
+            stdout="1\t1\t12",
+            stderr="",
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "unexpected result"):
+            migrate.validate_supplier_offer_review_history_schema(
+                "inventory_migration_test"
+            )
+
+    @patch("database.migrate.run_mysql")
+    def test_migration_011_schema_rejects_non_integer_counts(self, run_mysql):
+        run_mysql.return_value = MagicMock(
+            returncode=0,
+            stdout="1\t1\tinvalid\t1\t1\t1\t3\t3\t0",
+            stderr="",
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "invalid counts"):
+            migrate.validate_supplier_offer_review_history_schema(
+                "inventory_migration_test"
+            )
+
+    @patch("database.migrate.run_mysql")
+    def test_migration_011_backfill_accepts_valid_result(self, run_mysql):
+        run_mysql.return_value = MagicMock(
+            returncode=0,
+            stdout="0\t0",
+            stderr="",
+        )
+
+        migrate.validate_supplier_offer_review_history_backfill(
+            "inventory_migration_test"
+        )
+
+        run_mysql.assert_called_once()
+        sql = run_mysql.call_args.args[1]
+        self.assertIn("supplier_offer_reviews", sql)
+        self.assertIn("supplier_offer_review_history", sql)
+
+    def test_migration_011_backfill_rejects_invalid_counts(self):
+        for output in ("1\t0", "0\t1", "1\t1"):
+            with self.subTest(output=output):
+                with patch(
+                    "database.migrate.run_mysql",
+                    return_value=MagicMock(
+                        returncode=0,
+                        stdout=output,
+                        stderr="",
+                    ),
+                ):
+                    with self.assertRaisesRegex(
+                        RuntimeError,
+                        "legacy review backfill is incomplete",
+                    ):
+                        migrate.validate_supplier_offer_review_history_backfill(
+                            "inventory_migration_test"
+                        )
+
+    @patch("database.migrate.run_mysql")
+    def test_migration_011_backfill_rejects_mysql_failure(self, run_mysql):
+        run_mysql.return_value = MagicMock(
+            returncode=1,
+            stdout="",
+            stderr="simulated MySQL failure",
+        )
+
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "backfill validation failed",
+        ):
+            migrate.validate_supplier_offer_review_history_backfill(
+                "inventory_migration_test"
+            )
+
+    @patch("database.migrate.run_mysql")
+    def test_migration_011_backfill_rejects_unexpected_result(self, run_mysql):
+        run_mysql.return_value = MagicMock(
+            returncode=0,
+            stdout="0",
+            stderr="",
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "unexpected result"):
+            migrate.validate_supplier_offer_review_history_backfill(
+                "inventory_migration_test"
+            )
+
+    @patch("database.migrate.run_mysql")
+    def test_migration_011_backfill_rejects_non_integer_counts(self, run_mysql):
+        run_mysql.return_value = MagicMock(
+            returncode=0,
+            stdout="invalid\t0",
+            stderr="",
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "invalid counts"):
+            migrate.validate_supplier_offer_review_history_backfill(
+                "inventory_migration_test"
+            )
+
+
+class TestSupplierOfferReviewHistorySourcePreflight(unittest.TestCase):
+    @patch("database.migrate.run_mysql")
+    def test_accepts_valid_legacy_source_schema(self, run_mysql):
+        run_mysql.return_value = MagicMock(
+            returncode=0,
+            stdout="2\t9\t10\t7\t3\t4\t3\t0",
+            stderr="",
+        )
+
+        migrate.validate_supplier_offer_review_history_source_schema(
+            "inventory_migration_test"
+        )
+
+        run_mysql.assert_called_once()
+        sql = run_mysql.call_args.args[1]
+
+        for expected in (
+            "supplier_offers",
+            "supplier_offer_reviews",
+            "INFORMATION_SCHEMA.COLUMNS",
+            "INFORMATION_SCHEMA.TABLE_CONSTRAINTS",
+            "INFORMATION_SCHEMA.KEY_COLUMN_USAGE",
+            "INFORMATION_SCHEMA.CHECK_CONSTRAINTS",
+            "LEFT JOIN",
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, sql)
+
+    def test_rejects_invalid_source_schema_counts(self):
+        invalid_outputs = (
+            "1\t9\t10\t7\t3\t4\t3\t0",
+            "2\t8\t10\t7\t3\t4\t3\t0",
+            "2\t9\t9\t7\t3\t4\t3\t0",
+            "2\t9\t10\t6\t3\t4\t3\t0",
+            "2\t9\t10\t7\t2\t4\t3\t0",
+            "2\t9\t10\t7\t3\t3\t3\t0",
+            "2\t9\t10\t7\t3\t4\t2\t0",
+            "2\t9\t10\t7\t3\t4\t3\t1",
+        )
+
+        for output in invalid_outputs:
+            with self.subTest(output=output):
+                with patch(
+                    "database.migrate.run_mysql",
+                    return_value=MagicMock(
+                        returncode=0,
+                        stdout=output,
+                        stderr="",
+                    ),
+                ):
+                    with self.assertRaisesRegex(
+                        RuntimeError,
+                        "source schema or data is invalid",
+                    ):
+                        migrate.validate_supplier_offer_review_history_source_schema(
+                            "inventory_migration_test"
+                        )
+
+    @patch("database.migrate.run_mysql")
+    def test_rejects_mysql_failure(self, run_mysql):
+        run_mysql.return_value = MagicMock(
+            returncode=1,
+            stdout="",
+            stderr="simulated SQL failure",
+        )
+
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "source-schema preflight failed",
+        ):
+            migrate.validate_supplier_offer_review_history_source_schema(
+                "inventory_migration_test"
+            )
+
+    @patch("database.migrate.run_mysql")
+    def test_rejects_unexpected_result(self, run_mysql):
+        run_mysql.return_value = MagicMock(
+            returncode=0,
+            stdout="2\t9\t10",
+            stderr="",
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "unexpected result"):
+            migrate.validate_supplier_offer_review_history_source_schema(
+                "inventory_migration_test"
+            )
+
+    @patch("database.migrate.run_mysql")
+    def test_rejects_non_integer_counts(self, run_mysql):
+        run_mysql.return_value = MagicMock(
+            returncode=0,
+            stdout="2\t9\tinvalid\t7\t3\t4\t3\t0",
+            stderr="",
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "invalid counts"):
+            migrate.validate_supplier_offer_review_history_source_schema(
+                "inventory_migration_test"
+            )
+
+    @patch(
+        "database.migrate.validate_supplier_offer_review_history_source_schema"
+    )
+    @patch(
+        "database.migrate.inspect_supplier_offer_review_history_state",
+        return_value=False,
+    )
+    def test_preflight_validates_source_after_clean_artifact_check(
+        self,
+        inspect_state,
+        validate_source,
+    ):
+        migrate.check_supplier_offer_review_history_preflight(
+            "inventory_migration_test"
+        )
+
+        inspect_state.assert_called_once_with("inventory_migration_test")
+        validate_source.assert_called_once_with("inventory_migration_test")
+
+    @patch(
+        "database.migrate.validate_supplier_offer_review_history_source_schema"
+    )
+    @patch(
+        "database.migrate.inspect_supplier_offer_review_history_state",
+        return_value=True,
+    )
+    def test_preflight_rejects_existing_migration_artifacts(
+        self,
+        inspect_state,
+        validate_source,
+    ):
+        with self.assertRaisesRegex(RuntimeError, "artifacts already exist"):
+            migrate.check_supplier_offer_review_history_preflight(
+                "inventory_migration_test"
+            )
+
+        validate_source.assert_not_called()
+
+
+class TestSupplierOfferReviewHistoryRecovery(unittest.TestCase):
+    @patch("database.migrate.run_mysql")
+    @patch(
+        "database.migrate.validate_supplier_offer_review_history_backfill"
+    )
+    @patch(
+        "database.migrate.validate_supplier_offer_review_history_schema"
+    )
+    def test_recovery_validates_and_records_migration(
+        self,
+        validate_schema,
+        validate_backfill,
+        run_mysql,
+    ):
+        run_mysql.return_value = MagicMock(
+            returncode=0,
+            stdout="",
+            stderr="",
+        )
+
+        migrate.recover_supplier_offer_review_history_migration(
+            "inventory_migration_test",
+            "011_supplier_offer_review_history.sql",
+        )
+
+        validate_schema.assert_called_once_with(
+            "inventory_migration_test"
+        )
+        validate_backfill.assert_called_once_with(
+            "inventory_migration_test"
+        )
+        run_mysql.assert_called_once()
+
+        sql = run_mysql.call_args.args[1]
+        self.assertIn("INSERT INTO schema_migrations", sql)
+        self.assertIn("011_supplier_offer_review_history.sql", sql)
+
+    @patch("database.migrate.run_mysql")
+    @patch(
+        "database.migrate.validate_supplier_offer_review_history_backfill"
+    )
+    @patch(
+        "database.migrate.validate_supplier_offer_review_history_schema",
+        side_effect=RuntimeError("schema validation failed"),
+    )
+    def test_recovery_stops_when_schema_validation_fails(
+        self,
+        validate_schema,
+        validate_backfill,
+        run_mysql,
+    ):
+        with self.assertRaisesRegex(RuntimeError, "schema validation failed"):
+            migrate.recover_supplier_offer_review_history_migration(
+                "inventory_migration_test",
+                "011_supplier_offer_review_history.sql",
+            )
+
+        validate_schema.assert_called_once_with(
+            "inventory_migration_test"
+        )
+        validate_backfill.assert_not_called()
+        run_mysql.assert_not_called()
+
+    @patch("database.migrate.run_mysql")
+    @patch(
+        "database.migrate.validate_supplier_offer_review_history_backfill",
+        side_effect=RuntimeError("backfill validation failed"),
+    )
+    @patch(
+        "database.migrate.validate_supplier_offer_review_history_schema"
+    )
+    def test_recovery_stops_when_backfill_validation_fails(
+        self,
+        validate_schema,
+        validate_backfill,
+        run_mysql,
+    ):
+        with self.assertRaisesRegex(RuntimeError, "backfill validation failed"):
+            migrate.recover_supplier_offer_review_history_migration(
+                "inventory_migration_test",
+                "011_supplier_offer_review_history.sql",
+            )
+
+        validate_schema.assert_called_once_with(
+            "inventory_migration_test"
+        )
+        validate_backfill.assert_called_once_with(
+            "inventory_migration_test"
+        )
+        run_mysql.assert_not_called()
+
+    @patch("database.migrate.run_mysql")
+    @patch(
+        "database.migrate.validate_supplier_offer_review_history_backfill"
+    )
+    @patch(
+        "database.migrate.validate_supplier_offer_review_history_schema"
+    )
+    def test_recovery_reports_tracking_insert_failure(
+        self,
+        validate_schema,
+        validate_backfill,
+        run_mysql,
+    ):
+        run_mysql.return_value = MagicMock(
+            returncode=1,
+            stdout="",
+            stderr="tracking insert failed",
+        )
+
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "migration tracking failed",
+        ):
+            migrate.recover_supplier_offer_review_history_migration(
+                "inventory_migration_test",
+                "011_supplier_offer_review_history.sql",
+            )
+
+        validate_schema.assert_called_once_with(
+            "inventory_migration_test"
+        )
+        validate_backfill.assert_called_once_with(
+            "inventory_migration_test"
+        )
+        run_mysql.assert_called_once()
 
 
 if __name__ == "__main__":

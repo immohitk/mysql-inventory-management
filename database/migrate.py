@@ -1924,6 +1924,801 @@ def validate_purchase_receipt_snapshot_migration(database):
             "Migration history must not be updated."
         )
 
+def inspect_supplier_offer_review_history_state(database):
+    """Detect clean, complete, or partial Migration 011 schema state."""
+    sql = """
+        SELECT
+            (SELECT COUNT(*)
+             FROM INFORMATION_SCHEMA.COLUMNS
+             WHERE TABLE_SCHEMA = DATABASE()
+               AND TABLE_NAME = 'supplier_offers'
+               AND COLUMN_NAME = 'terms_version'),
+
+            (SELECT COUNT(*)
+             FROM INFORMATION_SCHEMA.TABLES
+             WHERE TABLE_SCHEMA = DATABASE()
+               AND TABLE_NAME = 'supplier_offer_review_history'
+               AND TABLE_TYPE = 'BASE TABLE'),
+
+            (SELECT COUNT(*)
+             FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS
+             WHERE CONSTRAINT_SCHEMA = DATABASE()
+               AND TABLE_NAME = 'supplier_offers'
+               AND CONSTRAINT_NAME =
+                   'chk_supplier_offers_terms_version'),
+
+            (SELECT COUNT(*)
+             FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS
+             WHERE CONSTRAINT_SCHEMA = DATABASE()
+               AND TABLE_NAME = 'supplier_offer_review_history'
+               AND CONSTRAINT_NAME IN (
+                   'fk_offer_review_history_offer',
+                   'chk_offer_review_history_terms_version',
+                   'chk_offer_review_history_status'
+               )),
+
+            (SELECT COUNT(DISTINCT INDEX_NAME)
+             FROM INFORMATION_SCHEMA.STATISTICS
+             WHERE TABLE_SCHEMA = DATABASE()
+               AND TABLE_NAME = 'supplier_offer_review_history'
+               AND INDEX_NAME = 'idx_offer_review_history_current'),
+
+            (SELECT COUNT(*)
+             FROM INFORMATION_SCHEMA.TRIGGERS
+             WHERE TRIGGER_SCHEMA = DATABASE()
+               AND TRIGGER_NAME IN (
+                   'trg_supplier_offers_terms_version',
+                   'trg_offer_review_history_no_update',
+                   'trg_offer_review_history_no_delete'
+               )),
+
+            (SELECT COUNT(*)
+             FROM INFORMATION_SCHEMA.TRIGGERS
+             WHERE TRIGGER_SCHEMA = DATABASE()
+               AND (
+                   (
+                       TRIGGER_NAME =
+                           'trg_supplier_offers_terms_version'
+                       AND EVENT_OBJECT_TABLE = 'supplier_offers'
+                       AND EVENT_MANIPULATION = 'UPDATE'
+                       AND ACTION_TIMING = 'BEFORE'
+                   )
+                   OR
+                   (
+                       TRIGGER_NAME =
+                           'trg_offer_review_history_no_update'
+                       AND EVENT_OBJECT_TABLE =
+                           'supplier_offer_review_history'
+                       AND EVENT_MANIPULATION = 'UPDATE'
+                       AND ACTION_TIMING = 'BEFORE'
+                   )
+                   OR
+                   (
+                       TRIGGER_NAME =
+                           'trg_offer_review_history_no_delete'
+                       AND EVENT_OBJECT_TABLE =
+                           'supplier_offer_review_history'
+                       AND EVENT_MANIPULATION = 'DELETE'
+                       AND ACTION_TIMING = 'BEFORE'
+                   )
+               ))
+    """
+
+    result = run_mysql(database, sql)
+
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Migration 011 artifact inspection failed: "
+            + result.stderr.strip()
+        )
+
+    values = result.stdout.strip().split("\t")
+
+    if len(values) != 7:
+        raise RuntimeError(
+            "Migration 011 artifact inspection returned "
+            "an unexpected result."
+        )
+
+    try:
+        counts = tuple(int(value) for value in values)
+    except ValueError as exc:
+        raise RuntimeError(
+            "Migration 011 artifact inspection returned invalid counts."
+        ) from exc
+
+    expected = (1, 1, 1, 3, 1, 3, 3)
+    clean = (0, 0, 0, 0, 0, 0, 0)
+
+    if counts == clean:
+        return False
+
+    if counts != expected:
+        raise RuntimeError(
+            "Partial or conflicting Migration 011 schema state detected. "
+            f"Expected no artifacts or {expected}, got {counts}. "
+            "Inspect the database manually; do not retry."
+        )
+
+    return True
+
+
+
+def validate_supplier_offer_review_history_schema(database):
+    """Validate Migration 011 schema definitions without checking backfill rows."""
+    sql = """
+        SELECT
+            (
+                SELECT COUNT(*)
+                FROM INFORMATION_SCHEMA.COLUMNS
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND TABLE_NAME = 'supplier_offers'
+                  AND COLUMN_NAME = 'terms_version'
+                  AND LOWER(COLUMN_TYPE) = 'int unsigned'
+                  AND IS_NULLABLE = 'NO'
+                  AND COLUMN_DEFAULT = '1'
+            ),
+
+            (
+                SELECT COUNT(*)
+                FROM INFORMATION_SCHEMA.TABLES
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND TABLE_NAME = 'supplier_offer_review_history'
+                  AND TABLE_TYPE = 'BASE TABLE'
+                  AND ENGINE = 'InnoDB'
+                  AND TABLE_COLLATION LIKE 'utf8mb4_%'
+            ),
+
+            (
+                SELECT CASE
+                    WHEN COUNT(*) = 12
+                     AND (
+                         SELECT COUNT(*)
+                         FROM INFORMATION_SCHEMA.COLUMNS
+                         WHERE TABLE_SCHEMA = DATABASE()
+                           AND TABLE_NAME =
+                               'supplier_offer_review_history'
+                     ) = 12
+                    THEN 12
+                    ELSE 0
+                END
+                FROM (
+                    SELECT 'id' AS column_name,
+                           'bigint unsigned' AS column_type,
+                           'NO' AS nullable,
+                           NULL AS default_value,
+                           1 AS auto_increment
+                    UNION ALL SELECT 'supplier_offer_id',
+                           'int unsigned', 'NO', NULL, 0
+                    UNION ALL SELECT 'terms_version',
+                           'int unsigned', 'NO', NULL, 0
+                    UNION ALL SELECT 'package_evidence',
+                           'varchar(500)', 'YES', NULL, 0
+                    UNION ALL SELECT 'price_evidence',
+                           'varchar(500)', 'YES', NULL, 0
+                    UNION ALL SELECT 'moq_evidence',
+                           'varchar(500)', 'YES', NULL, 0
+                    UNION ALL SELECT 'review_status',
+                           'varchar(20)', 'NO', 'PENDING', 0
+                    UNION ALL SELECT 'reviewer',
+                           'varchar(100)', 'YES', NULL, 0
+                    UNION ALL SELECT 'reviewed_at',
+                           'timestamp', 'YES', NULL, 0
+                    UNION ALL SELECT 'review_notes',
+                           'varchar(1000)', 'YES', NULL, 0
+                    UNION ALL SELECT 'created_at',
+                           'timestamp', 'NO', 'CURRENT_TIMESTAMP', 0
+                    UNION ALL SELECT 'updated_at',
+                           'timestamp', 'NO', 'CURRENT_TIMESTAMP', 0
+                ) AS expected
+                JOIN INFORMATION_SCHEMA.COLUMNS AS actual
+                  ON actual.TABLE_SCHEMA = DATABASE()
+                 AND actual.TABLE_NAME =
+                     'supplier_offer_review_history'
+                 AND actual.COLUMN_NAME = expected.column_name
+                 AND LOWER(actual.COLUMN_TYPE) = expected.column_type
+                 AND actual.IS_NULLABLE = expected.nullable
+                 AND LOWER(
+                     REPLACE(
+                         COALESCE(actual.COLUMN_DEFAULT, '<null>'),
+                         '()',
+                         ''
+                     )
+                 ) = LOWER(
+                     COALESCE(expected.default_value, '<null>')
+                 )
+                 AND (
+                     (
+                         expected.auto_increment = 1
+                         AND LOWER(actual.EXTRA) LIKE '%auto_increment%'
+                     )
+                     OR
+                     (
+                         expected.auto_increment = 0
+                         AND LOWER(actual.EXTRA) NOT LIKE '%auto_increment%'
+                     )
+                 )
+                 AND LOWER(actual.EXTRA) NOT LIKE '%on update%'
+            ),
+
+            (
+                SELECT COUNT(*)
+                FROM (
+                    SELECT INDEX_NAME
+                    FROM INFORMATION_SCHEMA.STATISTICS
+                    WHERE TABLE_SCHEMA = DATABASE()
+                      AND TABLE_NAME = 'supplier_offer_review_history'
+                      AND INDEX_NAME = 'PRIMARY'
+                      AND NON_UNIQUE = 0
+                    GROUP BY INDEX_NAME
+                    HAVING COUNT(*) = 1
+                       AND SUM(
+                           CASE
+                               WHEN SEQ_IN_INDEX = 1
+                                AND COLUMN_NAME = 'id'
+                                AND SUB_PART IS NULL
+                               THEN 1 ELSE 0
+                           END
+                       ) = 1
+                ) AS exact_primary_key
+            ),
+
+            (
+                SELECT COUNT(*)
+                FROM (
+                    SELECT INDEX_NAME
+                    FROM INFORMATION_SCHEMA.STATISTICS
+                    WHERE TABLE_SCHEMA = DATABASE()
+                      AND TABLE_NAME = 'supplier_offer_review_history'
+                      AND INDEX_NAME = 'idx_offer_review_history_current'
+                      AND NON_UNIQUE = 1
+                      AND INDEX_TYPE = 'BTREE'
+                    GROUP BY INDEX_NAME
+                    HAVING COUNT(*) = 3
+                       AND SUM(
+                           CASE
+                               WHEN SEQ_IN_INDEX = 1
+                                AND COLUMN_NAME = 'supplier_offer_id'
+                                AND SUB_PART IS NULL
+                               THEN 1
+                               WHEN SEQ_IN_INDEX = 2
+                                AND COLUMN_NAME = 'terms_version'
+                                AND SUB_PART IS NULL
+                               THEN 1
+                               WHEN SEQ_IN_INDEX = 3
+                                AND COLUMN_NAME = 'id'
+                                AND SUB_PART IS NULL
+                               THEN 1
+                               ELSE 0
+                           END
+                       ) = 3
+                ) AS exact_history_index
+            ),
+
+            (
+                SELECT COUNT(*)
+                FROM (
+                    SELECT k.CONSTRAINT_NAME
+                    FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE AS k
+                    JOIN INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS AS r
+                      ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA
+                     AND r.TABLE_NAME = k.TABLE_NAME
+                     AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME
+                    JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS AS tc
+                      ON tc.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA
+                     AND tc.TABLE_NAME = k.TABLE_NAME
+                     AND tc.CONSTRAINT_NAME = k.CONSTRAINT_NAME
+                     AND tc.CONSTRAINT_TYPE = 'FOREIGN KEY'
+                    WHERE k.CONSTRAINT_SCHEMA = DATABASE()
+                      AND k.TABLE_NAME = 'supplier_offer_review_history'
+                      AND k.CONSTRAINT_NAME =
+                          'fk_offer_review_history_offer'
+                      AND k.REFERENCED_TABLE_SCHEMA = DATABASE()
+                      AND k.REFERENCED_TABLE_NAME = 'supplier_offers'
+                      AND r.UPDATE_RULE = 'RESTRICT'
+                      AND r.DELETE_RULE = 'RESTRICT'
+                    GROUP BY k.CONSTRAINT_NAME
+                    HAVING COUNT(*) = 1
+                       AND SUM(
+                           CASE
+                               WHEN k.ORDINAL_POSITION = 1
+                                AND k.COLUMN_NAME = 'supplier_offer_id'
+                                AND k.REFERENCED_COLUMN_NAME = 'id'
+                               THEN 1 ELSE 0
+                           END
+                       ) = 1
+                ) AS exact_offer_foreign_key
+            ),
+
+            (
+                SELECT COUNT(*)
+                FROM (
+                    SELECT expected.constraint_name
+                    FROM (
+                        SELECT
+                            'supplier_offers' AS table_name,
+                            'chk_supplier_offers_terms_version'
+                                AS constraint_name,
+                            'terms_version>0' AS expected_clause
+                        UNION ALL SELECT
+                            'supplier_offer_review_history',
+                            'chk_offer_review_history_terms_version',
+                            'terms_version>0'
+                        UNION ALL SELECT
+                            'supplier_offer_review_history',
+                            'chk_offer_review_history_status',
+                            CONCAT(
+                                'review_statusin',
+                                CHAR(39), 'pending', CHAR(39), ',',
+                                CHAR(39), 'approved', CHAR(39), ',',
+                                CHAR(39), 'rejected', CHAR(39)
+                            )
+                    ) AS expected
+                    JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS AS tc
+                      ON tc.CONSTRAINT_SCHEMA = DATABASE()
+                     AND tc.TABLE_NAME = expected.table_name
+                     AND tc.CONSTRAINT_NAME = expected.constraint_name
+                     AND tc.CONSTRAINT_TYPE = 'CHECK'
+                    JOIN INFORMATION_SCHEMA.CHECK_CONSTRAINTS AS cc
+                      ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA
+                     AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
+                    WHERE REPLACE(
+                        REPLACE(
+                            REPLACE(
+                                REPLACE(
+                                    REPLACE(
+                                        REPLACE(
+                                            LOWER(cc.CHECK_CLAUSE),
+                                            '`',
+                                            ''
+                                        ),
+                                        '_utf8mb4',
+                                        ''
+                                    ),
+                                    CHAR(92),
+                                    ''
+                                ),
+                                ' ',
+                                ''
+                            ),
+                            '(',
+                            ''
+                        ),
+                        ')',
+                        ''
+                    ) = expected.expected_clause
+                ) AS exact_check_constraints
+            ),
+
+            (
+                SELECT COUNT(*)
+                FROM (
+                    SELECT
+                        TRIGGER_NAME,
+                        EVENT_OBJECT_TABLE,
+                        EVENT_MANIPULATION,
+                        ACTION_TIMING,
+                        LOWER(
+                            REPLACE(
+                                REPLACE(
+                                    REPLACE(
+                                        REPLACE(
+                                            REPLACE(ACTION_STATEMENT, ' ', ''),
+                                            CHAR(9),
+                                            ''
+                                        ),
+                                        CHAR(10),
+                                        ''
+                                    ),
+                                    CHAR(13),
+                                    ''
+                                ),
+                                '`',
+                                ''
+                            )
+                        ) AS body
+                    FROM INFORMATION_SCHEMA.TRIGGERS
+                    WHERE TRIGGER_SCHEMA = DATABASE()
+                      AND TRIGGER_NAME IN (
+                          'trg_supplier_offers_terms_version',
+                          'trg_offer_review_history_no_update',
+                          'trg_offer_review_history_no_delete'
+                      )
+                ) AS trigger_rows
+                WHERE
+                    (
+                        TRIGGER_NAME = 'trg_supplier_offers_terms_version'
+                        AND EVENT_OBJECT_TABLE = 'supplier_offers'
+                        AND EVENT_MANIPULATION = 'UPDATE'
+                        AND ACTION_TIMING = 'BEFORE'
+                        AND LOCATE(
+                            'new.supplier_id<=>old.supplier_id',
+                            body
+                        ) > 0
+                        AND LOCATE(
+                            'new.product_id<=>old.product_id',
+                            body
+                        ) > 0
+                        AND LOCATE(
+                            'new.package_specification_id<=>old.package_specification_id',
+                            body
+                        ) > 0
+                        AND LOCATE(
+                            'new.minimum_order_quantity<=>old.minimum_order_quantity',
+                            body
+                        ) > 0
+                        AND LOCATE(
+                            'new.purchase_price<=>old.purchase_price',
+                            body
+                        ) > 0
+                        AND LOCATE(
+                            'old.terms_version=4294967295',
+                            body
+                        ) > 0
+                        AND LOCATE(
+                            'new.terms_version=old.terms_version+1',
+                            body
+                        ) > 0
+                        AND LOCATE(
+                            'new.terms_version=old.terms_version',
+                            body
+                        ) > 0
+                    )
+                    OR
+                    (
+                        TRIGGER_NAME IN (
+                            'trg_offer_review_history_no_update',
+                            'trg_offer_review_history_no_delete'
+                        )
+                        AND EVENT_OBJECT_TABLE =
+                            'supplier_offer_review_history'
+                        AND ACTION_TIMING = 'BEFORE'
+                        AND (
+                            (
+                                TRIGGER_NAME =
+                                    'trg_offer_review_history_no_update'
+                                AND EVENT_MANIPULATION = 'UPDATE'
+                            )
+                            OR
+                            (
+                                TRIGGER_NAME =
+                                    'trg_offer_review_history_no_delete'
+                                AND EVENT_MANIPULATION = 'DELETE'
+                            )
+                        )
+                        AND LOCATE('signalsqlstate', body) > 0
+                        AND LOCATE(
+                            'supplierofferreviewhistoryisimmutable',
+                            body
+                        ) > 0
+                    )
+            ),
+
+            (
+                SELECT COUNT(*)
+                FROM supplier_offers
+                WHERE terms_version < 1
+            )
+    """
+
+    result = run_mysql(database, sql)
+
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Migration 011 schema validation failed: "
+            + result.stderr.strip()
+        )
+
+    values = result.stdout.strip().split("\t")
+
+    if len(values) != 9:
+        raise RuntimeError(
+            "Migration 011 schema validation returned an unexpected result."
+        )
+
+    try:
+        actual = tuple(int(value) for value in values)
+    except ValueError as exc:
+        raise RuntimeError(
+            "Migration 011 schema validation returned invalid counts."
+        ) from exc
+
+    expected = (1, 1, 12, 1, 1, 1, 3, 3, 0)
+
+    if actual != expected:
+        raise RuntimeError(
+            "Migration 011 schema validation failed. "
+            f"Expected {expected}, got {actual}. "
+            "Migration history must not be updated."
+        )
+
+
+def validate_supplier_offer_review_history_backfill(database):
+    """Validate exact one-time preservation of legacy review rows."""
+    sql = """
+        SELECT
+            (
+                SELECT COUNT(*)
+                FROM supplier_offer_reviews AS legacy
+                WHERE (
+                    SELECT COUNT(*)
+                    FROM supplier_offer_review_history AS history
+                    WHERE history.supplier_offer_id =
+                        legacy.supplier_offer_id
+                      AND history.terms_version = 1
+                      AND history.package_evidence
+                          <=> legacy.package_evidence
+                      AND history.price_evidence
+                          <=> legacy.price_evidence
+                      AND history.moq_evidence
+                          <=> legacy.moq_evidence
+                      AND history.review_status
+                          <=> legacy.review_status
+                      AND history.reviewer
+                          <=> legacy.reviewer
+                      AND history.reviewed_at
+                          <=> legacy.reviewed_at
+                      AND history.review_notes
+                          <=> legacy.review_notes
+                      AND history.created_at
+                          <=> legacy.created_at
+                      AND history.updated_at
+                          <=> legacy.updated_at
+                ) <> 1
+            ),
+
+            (
+                SELECT COUNT(*)
+                FROM supplier_offer_review_history AS history
+                LEFT JOIN supplier_offer_reviews AS legacy
+                  ON legacy.supplier_offer_id =
+                     history.supplier_offer_id
+                 AND history.package_evidence
+                     <=> legacy.package_evidence
+                 AND history.price_evidence
+                     <=> legacy.price_evidence
+                 AND history.moq_evidence
+                     <=> legacy.moq_evidence
+                 AND history.review_status
+                     <=> legacy.review_status
+                 AND history.reviewer
+                     <=> legacy.reviewer
+                 AND history.reviewed_at
+                     <=> legacy.reviewed_at
+                 AND history.review_notes
+                     <=> legacy.review_notes
+                 AND history.created_at
+                     <=> legacy.created_at
+                 AND history.updated_at
+                     <=> legacy.updated_at
+                WHERE history.terms_version = 1
+                  AND legacy.supplier_offer_id IS NULL
+            )
+    """
+
+    result = run_mysql(database, sql)
+
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Migration 011 backfill validation failed: "
+            + result.stderr.strip()
+        )
+
+    values = result.stdout.strip().split("\t")
+
+    if len(values) != 2:
+        raise RuntimeError(
+            "Migration 011 backfill validation returned an unexpected result."
+        )
+
+    try:
+        actual = tuple(int(value) for value in values)
+    except ValueError as exc:
+        raise RuntimeError(
+            "Migration 011 backfill validation returned invalid counts."
+        ) from exc
+
+    if actual != (0, 0):
+        raise RuntimeError(
+            "Migration 011 legacy review backfill is incomplete or contains "
+            f"unexpected version-1 rows. Expected (0, 0), got {actual}. "
+            "Migration history must not be updated."
+        )
+
+def check_supplier_offer_review_history_preflight(database):
+    """Reject unsafe source schemas and existing Migration 011 artifacts."""
+    migration_complete = inspect_supplier_offer_review_history_state(database)
+
+    if migration_complete:
+        raise RuntimeError(
+            "Migration 011 schema artifacts already exist. "
+            "Expected a clean state before DDL. "
+            "Inspect the database manually before retrying."
+        )
+
+    validate_supplier_offer_review_history_source_schema(database)
+
+def validate_supplier_offer_review_history_source_schema(database):
+    """Validate legacy supplier-offer tables before Migration 011 DDL."""
+    sql = """
+        SELECT
+            (
+                SELECT COUNT(*)
+                FROM INFORMATION_SCHEMA.TABLES
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND TABLE_TYPE = 'BASE TABLE'
+                  AND TABLE_NAME IN (
+                      'supplier_offers',
+                      'supplier_offer_reviews'
+                  )
+            ),
+
+            (
+                SELECT COUNT(*)
+                FROM INFORMATION_SCHEMA.COLUMNS
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND TABLE_NAME = 'supplier_offers'
+            ),
+
+            (
+                SELECT COUNT(*)
+                FROM INFORMATION_SCHEMA.COLUMNS
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND TABLE_NAME = 'supplier_offer_reviews'
+            ),
+
+            (
+                SELECT COUNT(*)
+                FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS
+                WHERE CONSTRAINT_SCHEMA = DATABASE()
+                  AND TABLE_NAME = 'supplier_offers'
+                  AND (
+                      (CONSTRAINT_NAME = 'PRIMARY'
+                       AND CONSTRAINT_TYPE = 'PRIMARY KEY')
+                      OR
+                      (CONSTRAINT_NAME = 'uq_supplier_product_package'
+                       AND CONSTRAINT_TYPE = 'UNIQUE')
+                      OR
+                      (CONSTRAINT_NAME IN (
+                          'fk_supplier_offers_supplier',
+                          'fk_supplier_offers_product',
+                          'fk_supplier_offers_package_specification'
+                       ) AND CONSTRAINT_TYPE = 'FOREIGN KEY')
+                      OR
+                      (CONSTRAINT_NAME IN (
+                          'chk_supplier_offers_moq',
+                          'chk_supplier_offers_price'
+                       ) AND CONSTRAINT_TYPE = 'CHECK')
+                  )
+            ),
+
+            (
+                SELECT COUNT(*)
+                FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS
+                WHERE CONSTRAINT_SCHEMA = DATABASE()
+                  AND TABLE_NAME = 'supplier_offer_reviews'
+                  AND (
+                      (CONSTRAINT_NAME = 'PRIMARY'
+                       AND CONSTRAINT_TYPE = 'PRIMARY KEY')
+                      OR
+                      (CONSTRAINT_NAME = 'fk_offer_reviews_offer'
+                       AND CONSTRAINT_TYPE = 'FOREIGN KEY')
+                      OR
+                      (CONSTRAINT_NAME = 'chk_offer_review_status'
+                       AND CONSTRAINT_TYPE = 'CHECK')
+                  )
+            ),
+
+            (
+                SELECT COUNT(*)
+                FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
+                WHERE CONSTRAINT_SCHEMA = DATABASE()
+                  AND (
+                      (
+                          TABLE_NAME = 'supplier_offers'
+                          AND REFERENCED_TABLE_NAME IS NOT NULL
+                          AND (
+                              (CONSTRAINT_NAME = 'fk_supplier_offers_supplier'
+                               AND REFERENCED_TABLE_NAME = 'suppliers'
+                               AND COLUMN_NAME = 'supplier_id')
+                              OR
+                              (CONSTRAINT_NAME = 'fk_supplier_offers_product'
+                               AND REFERENCED_TABLE_NAME = 'products'
+                               AND COLUMN_NAME = 'product_id')
+                              OR
+                              (CONSTRAINT_NAME =
+                               'fk_supplier_offers_package_specification'
+                               AND REFERENCED_TABLE_NAME =
+                                   'package_specifications'
+                               AND COLUMN_NAME = 'package_specification_id')
+                          )
+                      )
+                      OR
+                      (
+                          TABLE_NAME = 'supplier_offer_reviews'
+                          AND CONSTRAINT_NAME = 'fk_offer_reviews_offer'
+                          AND COLUMN_NAME = 'supplier_offer_id'
+                          AND REFERENCED_TABLE_NAME = 'supplier_offers'
+                          AND REFERENCED_COLUMN_NAME = 'id'
+                      )
+                  )
+            ),
+
+            (
+                SELECT COUNT(*)
+                FROM INFORMATION_SCHEMA.CHECK_CONSTRAINTS
+                WHERE CONSTRAINT_SCHEMA = DATABASE()
+                  AND CONSTRAINT_NAME IN (
+                      'chk_supplier_offers_moq',
+                      'chk_supplier_offers_price',
+                      'chk_offer_review_status'
+                  )
+            ),
+
+            (
+                SELECT COUNT(*)
+                FROM supplier_offer_reviews AS reviews
+                LEFT JOIN supplier_offers AS offers
+                    ON offers.id = reviews.supplier_offer_id
+                WHERE offers.id IS NULL
+            )
+    """
+
+    result = run_mysql(database, sql)
+
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Migration 011 source-schema preflight failed: "
+            + result.stderr.strip()
+        )
+
+    values = result.stdout.strip().split("\t")
+
+    if len(values) != 8:
+        raise RuntimeError(
+            "Migration 011 source-schema preflight returned "
+            "an unexpected result."
+        )
+
+    try:
+        actual = tuple(int(value) for value in values)
+    except ValueError as exc:
+        raise RuntimeError(
+            "Migration 011 source-schema preflight returned invalid counts."
+        ) from exc
+
+    expected = (2, 9, 10, 7, 3, 4, 3, 0)
+
+    if actual != expected:
+        raise RuntimeError(
+            "Migration 011 legacy source schema or data is invalid. "
+            f"Expected {expected}, got {actual}. "
+            "No migration DDL should be executed."
+        )
+
+def recover_supplier_offer_review_history_migration(database, safe_version):
+    """Validate and record an already-completed Migration 011."""
+    validate_supplier_offer_review_history_schema(database)
+    validate_supplier_offer_review_history_backfill(database)
+
+    result = run_mysql(
+        database,
+        "INSERT INTO schema_migrations (version) "
+        f"VALUES ('{safe_version}')",
+    )
+
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Migration 011 recovery validation passed, "
+            "but migration tracking failed.\n"
+            + result.stderr.strip()
+        )
+
+    print(
+        "RECOVERED: Migration 011 validated and recorded "
+        "without re-executing its SQL."
+    )
+
 def main():
     parser = argparse.ArgumentParser(
         description="Apply migrations to an isolated test database."
@@ -2099,6 +2894,9 @@ def main():
             "purchase_item_conversion_chains",
             "purchase_item_conversion_snapshots",
         },
+        "011_supplier_offer_review_history.sql": {
+            "supplier_offer_review_history",
+        },
     }
 
     migration_versions = {migration.name for migration in migrations}
@@ -2134,6 +2932,12 @@ def main():
             "missing tables: "
             + ", ".join(missing_tables)
         )
+
+    # Detect complete or partial Migration 011 artifacts before history checks.
+    try:
+        inspect_supplier_offer_review_history_state(database)
+    except RuntimeError as exc:
+        parser.error(str(exc))
 
     history_table_exists = "schema_migrations" in existing_tables
 
@@ -2287,6 +3091,10 @@ def main():
                 expected_tables
                 and expected_tables.issubset(existing_tables)
                 and version not in recorded_versions
+                and not (
+                    version == "011_supplier_offer_review_history.sql"
+                    and inspect_supplier_offer_review_history_state(database)
+                )
             ):
                 parser.error(
                     f"Migration tables exist without a history record for {version}. "
@@ -2328,6 +3136,10 @@ def main():
             raise RuntimeError(result.stderr.strip())
 
         if result.stdout.strip() == "1":
+            if version == "011_supplier_offer_review_history.sql":
+                validate_supplier_offer_review_history_schema(database)
+                validate_supplier_offer_review_history_backfill(database)
+
             print(f"SKIP: {version} already recorded")
             continue
 
@@ -2341,6 +3153,24 @@ def main():
             check_purchase_commercial_snapshot_preflight(database)
         elif version == "010_purchase_receipt_and_conversion_snapshots.sql":
             check_purchase_receipt_snapshot_preflight(database)
+        elif version == "011_supplier_offer_review_history.sql":
+            migration_complete = inspect_supplier_offer_review_history_state(
+                database
+            )
+
+            if migration_complete:
+                print(
+                    "RECOVERY: Migration 011 schema already exists. "
+                    "Validating before recording."
+                )
+
+                recover_supplier_offer_review_history_migration(
+                    database,
+                    safe_version,
+                )
+                continue
+
+            validate_supplier_offer_review_history_source_schema(database)
 
         print(f"Applying: {version}")
         result = run_mysql(database, file=migration)
@@ -2362,6 +3192,9 @@ def main():
             validate_purchase_commercial_snapshot_migration(database)
         elif version == "010_purchase_receipt_and_conversion_snapshots.sql":
             validate_purchase_receipt_snapshot_migration(database)
+        elif version == "011_supplier_offer_review_history.sql":
+            validate_supplier_offer_review_history_schema(database)
+            validate_supplier_offer_review_history_backfill(database)
 
         # Record success only after the complete SQL file succeeds.
         result = run_mysql(
