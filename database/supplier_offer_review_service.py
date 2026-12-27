@@ -42,13 +42,29 @@ def save_review(database: str, offer_id: int, review: SupplierOfferReview) -> No
         raise ValueError("Review validation failed: " + ", ".join(errors))
 
     evidence = review.evidence
+
     sql = f"""
+        START TRANSACTION;
+
+        SELECT id
+        FROM supplier_offers
+        WHERE id = {offer_id}
+        FOR UPDATE;
+
         INSERT INTO supplier_offer_review_history (
-            supplier_offer_id, terms_version, package_evidence, price_evidence,
-            moq_evidence, review_status, reviewer, reviewed_at, review_notes
+            supplier_offer_id,
+            terms_version,
+            package_evidence,
+            price_evidence,
+            moq_evidence,
+            review_status,
+            reviewer,
+            reviewed_at,
+            review_notes
         )
         SELECT
-            o.id, o.terms_version,
+            o.id,
+            o.terms_version,
             {_sql_value(evidence.package_evidence)},
             {_sql_value(evidence.price_evidence)},
             {_sql_value(evidence.moq_evidence)},
@@ -58,20 +74,36 @@ def save_review(database: str, offer_id: int, review: SupplierOfferReview) -> No
             {_sql_value(review.review_notes)}
         FROM supplier_offers AS o
         WHERE o.id = {offer_id};
+
         SELECT ROW_COUNT();
+
+        COMMIT;
     """
+
     result = run_mysql(database, sql)
+
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip())
 
-    rows = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    rows = [
+        line.strip()
+        for line in result.stdout.splitlines()
+        if line.strip()
+    ]
+
     if not rows or not rows[-1].isdecimal():
-        raise RuntimeError("Could not verify the persisted supplier offer review.")
+        raise RuntimeError(
+            "Could not verify the persisted supplier offer review."
+        )
+
     inserted_count = int(rows[-1])
+
     if inserted_count == 0:
         raise ValueError(
-            f"Supplier offer {offer_id} does not exist or its review was not persisted."
+            f"Supplier offer {offer_id} does not exist "
+            "or its review was not persisted."
         )
+
     if inserted_count != 1:
         raise RuntimeError(
             f"Expected to append one review for supplier offer {offer_id}; "

@@ -28,6 +28,31 @@ class SupplierOfferRepository:
         finally:
             cursor.close()
 
+    def get_effective_review_status(self, offer_id):
+        """Return the latest review status for the offer's current terms.
+
+        Returns None when the offer has no review for its current terms.
+        """
+        cursor = self.db.execute(
+            """
+            SELECT history.review_status
+            FROM supplier_offer_review_history AS history
+            INNER JOIN supplier_offers AS offer
+                ON offer.id = history.supplier_offer_id
+               AND offer.terms_version = history.terms_version
+            WHERE offer.id = %s
+            ORDER BY history.id DESC
+            LIMIT 1
+            FOR UPDATE
+            """,
+            (offer_id,),
+        )
+        try:
+            row = cursor.fetchone()
+            return row[0] if row is not None else None
+        finally:
+            cursor.close()
+
     def list_all(self, active_only=False):
         """List offers by ID, optionally filtering to active offers."""
         query = f"""
@@ -77,5 +102,21 @@ class SupplierOfferRepository:
         cursor = self.db.execute(query, tuple(params))
         try:
             return cursor.fetchall()
+        finally:
+            cursor.close()
+
+    def get_by_id_for_update(self, offer_id):
+        """Return and lock one supplier offer inside the current transaction."""
+        cursor = self.db.execute(
+            f"""
+            SELECT {self._SELECT_COLUMNS}
+            FROM supplier_offers
+            WHERE id = %s
+            FOR UPDATE
+            """,
+            (offer_id,),
+        )
+        try:
+            return cursor.fetchone()
         finally:
             cursor.close()

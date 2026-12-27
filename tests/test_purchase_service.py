@@ -221,6 +221,7 @@ class TestPurchaseServiceTransaction(unittest.TestCase):
             2,
         )
 
+
 class TestPurchaseServiceIntegerValidation(unittest.TestCase):
     def setUp(self):
         self.service = PurchaseService.__new__(PurchaseService)
@@ -256,6 +257,7 @@ class TestPurchaseServiceIntegerValidation(unittest.TestCase):
                     "Quantity must be a positive integer",
                 ):
                     self.service._validate_quantity(value)
+
 
 class TestPurchaseServiceInitialization(unittest.TestCase):
 
@@ -306,6 +308,7 @@ class TestPurchaseServiceInitialization(unittest.TestCase):
 
         db.close.assert_called_once_with()
 
+
 class TestSupplierOfferValidation(unittest.TestCase):
 
     def setUp(self):
@@ -324,8 +327,12 @@ class TestSupplierOfferValidation(unittest.TestCase):
             None,
         )
 
-        self.service.supplier_offers.get_offer.return_value = (
+        self.service.supplier_offers.get_offer_for_update.return_value = (
             self.valid_offer
+        )
+
+        self.service.supplier_offers.get_effective_review_status.return_value = (
+            "APPROVED"
         )
 
     def _validate(self, **overrides):
@@ -343,10 +350,10 @@ class TestSupplierOfferValidation(unittest.TestCase):
         result = self._validate()
 
         self.assertEqual(result, self.valid_offer)
-        self.service.supplier_offers.get_offer.assert_called_once_with(101)
+        self.service.supplier_offers.get_offer_for_update.assert_called_once_with(101)
 
     def test_missing_offer_is_rejected(self):
-        self.service.supplier_offers.get_offer.return_value = None
+        self.service.supplier_offers.get_offer_for_update.return_value = None
 
         with self.assertRaisesRegex(
             ValueError,
@@ -379,13 +386,62 @@ class TestSupplierOfferValidation(unittest.TestCase):
         inactive_offer = list(self.valid_offer)
         inactive_offer[6] = 0
 
-        self.service.supplier_offers.get_offer.return_value = (
+        self.service.supplier_offers.get_offer_for_update.return_value = (
             tuple(inactive_offer)
         )
 
         with self.assertRaisesRegex(
             ValueError,
             "Supplier offer is inactive",
+        ):
+            self._validate()
+
+    def test_current_approved_review_allows_offer(self):
+        result = self._validate()
+
+        self.assertEqual(result, self.valid_offer)
+        self.service.supplier_offers.get_effective_review_status.assert_called_once_with(
+            101
+        )
+
+    def test_missing_review_is_rejected(self):
+        self.service.supplier_offers.get_effective_review_status.return_value = None
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "current approved review",
+        ):
+            self._validate()
+
+    def test_pending_review_is_rejected(self):
+        self.service.supplier_offers.get_effective_review_status.return_value = (
+            "PENDING"
+        )
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "current approved review",
+        ):
+            self._validate()
+
+    def test_rejected_review_is_rejected(self):
+        self.service.supplier_offers.get_effective_review_status.return_value = (
+            "REJECTED"
+        )
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "current approved review",
+        ):
+            self._validate()
+
+    def test_stale_review_is_rejected(self):
+        # No current-version review is returned by the repository.
+        self.service.supplier_offers.get_effective_review_status.return_value = None
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "current approved review",
         ):
             self._validate()
 
@@ -399,7 +455,7 @@ class TestSupplierOfferValidation(unittest.TestCase):
 
         for identifier in identifiers:
             with self.subTest(identifier=identifier):
-                self.service.supplier_offers.get_offer.reset_mock()
+                self.service.supplier_offers.get_offer_for_update.reset_mock()
 
                 with self.assertRaisesRegex(
                     ValueError,
@@ -407,7 +463,7 @@ class TestSupplierOfferValidation(unittest.TestCase):
                 ):
                     self._validate(**{identifier: True})
 
-                self.service.supplier_offers.get_offer.assert_not_called()
+                self.service.supplier_offers.get_offer_for_update.assert_not_called()
 
     def test_non_positive_identifiers_are_rejected_without_lookup(self):
         identifiers = (
@@ -419,7 +475,7 @@ class TestSupplierOfferValidation(unittest.TestCase):
 
         for identifier in identifiers:
             with self.subTest(identifier=identifier):
-                self.service.supplier_offers.get_offer.reset_mock()
+                self.service.supplier_offers.get_offer_for_update.reset_mock()
 
                 with self.assertRaisesRegex(
                     ValueError,
@@ -427,7 +483,7 @@ class TestSupplierOfferValidation(unittest.TestCase):
                 ):
                     self._validate(**{identifier: 0})
 
-                self.service.supplier_offers.get_offer.assert_not_called()
+                self.service.supplier_offers.get_offer_for_update.assert_not_called()
 
     def test_duplicate_offer_package_and_variant_are_rejected(self):
         items = [
@@ -546,6 +602,39 @@ class TestSupplierOfferValidation(unittest.TestCase):
             self.service._validate_duplicate_purchase_lines(
                 ["invalid"]
             )
+
+
+class TestPurchaseServicePreparation(unittest.TestCase):
+    def setUp(self):
+        self.service = PurchaseService.__new__(PurchaseService)
+        self.service.db = MagicMock()
+
+    def test_prepare_purchase_items_rejects_duplicate_lines(self):
+        items = [
+            {
+                "supplier_offer_id": 101,
+                "package_specification_id": 20,
+                "variant_id": None,
+                "product_id": 10,
+                "quantity": 1,
+                "unit_cost": "12.50",
+            },
+            {
+                "supplier_offer_id": 101,
+                "package_specification_id": 20,
+                "variant_id": None,
+                "product_id": 10,
+                "quantity": 2,
+                "unit_cost": "12.50",
+            },
+        ]
+
+        with self.assertRaisesRegex(
+            ValueError, "Duplicate purchase line detected"
+        ):
+            self.service.prepare_purchase_items(items, supplier_id=1)
+
+        self.service.db.execute.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -410,6 +410,42 @@ class TestSupplierOfferService(unittest.TestCase):
         self.service.repository.list_by_product.assert_not_called()
         self.db.execute.assert_not_called()
 
+    def test_get_effective_review_status_delegates_to_repository(self):
+        self.service.repository.get_effective_review_status = MagicMock(
+            return_value="APPROVED"
+        )
+
+        result = self.service.get_effective_review_status(7)
+
+        self.assertEqual(result, "APPROVED")
+        self.service.repository.get_effective_review_status.assert_called_once_with(
+            7
+        )
+        self.db.execute.assert_not_called()
+
+    def test_get_effective_review_status_returns_none_without_review(self):
+        self.service.repository.get_effective_review_status = MagicMock(
+            return_value=None
+        )
+
+        result = self.service.get_effective_review_status(7)
+
+        self.assertIsNone(result)
+        self.service.repository.get_effective_review_status.assert_called_once_with(
+            7
+        )
+
+    def test_get_effective_review_status_rejects_invalid_id(self):
+        self.service.repository.get_effective_review_status = MagicMock()
+
+        for value in (0, -1, True, "7"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    self.service.get_effective_review_status(value)
+
+        self.service.repository.get_effective_review_status.assert_not_called()
+        self.db.execute.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

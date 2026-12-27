@@ -81,7 +81,9 @@ class PurchaseService:
                     f"{label} must be a positive integer."
                 )
 
-        offer = self.supplier_offers.get_offer(supplier_offer_id)
+        offer = self.supplier_offers.get_offer_for_update(
+            supplier_offer_id
+        )
 
         if offer is None:
             raise ValueError("Supplier offer does not exist.")
@@ -103,6 +105,17 @@ class PurchaseService:
 
         if not offer[6]:
             raise ValueError("Supplier offer is inactive.")
+
+        review_status = (
+            self.supplier_offers.get_effective_review_status(
+                supplier_offer_id
+            )
+        )
+
+        if review_status != "APPROVED":
+            raise ValueError(
+                "Supplier offer does not have a current approved review."
+            )
 
         return offer
 
@@ -208,10 +221,12 @@ class PurchaseService:
 
         return total
 
-    def prepare_purchase_items(self, items):
-        """Validate items and calculate their subtotals."""
+    def prepare_purchase_items(self, items, supplier_id):
+        """Validate purchase items and calculate their subtotals."""
         if not items:
             raise ValueError("Purchase must contain at least one item.")
+
+        self._validate_duplicate_purchase_lines(items)
 
         prepared_items = []
 
@@ -220,8 +235,25 @@ class PurchaseService:
             quantity = item["quantity"]
             unit_cost = item["unit_cost"]
 
+            supplier_offer = self._validate_supplier_offer(
+                supplier_offer_id=item["supplier_offer_id"],
+                supplier_id=supplier_id,
+                product_id=product_id,
+                package_specification_id=item["package_specification_id"],
+            )
+
             self._validate_product(product_id)
             self._validate_quantity(quantity)
+
+            minimum_order_quantity = Decimal(
+                str(supplier_offer[4])
+            )
+
+            if Decimal(quantity) < minimum_order_quantity:
+                raise ValueError(
+                    "Purchase quantity is below the supplier offer "
+                    "minimum order quantity."
+                )
 
             cost = self._validate_unit_cost(unit_cost)
 
@@ -245,7 +277,10 @@ class PurchaseService:
         """Prepare a purchase and calculate its total."""
         self._validate_supplier(supplier_id)
 
-        prepared_items = self.prepare_purchase_items(items)
+        prepared_items = self.prepare_purchase_items(
+            items,
+            supplier_id,
+        )
 
         total_amount = self.calculate_total(prepared_items)
 

@@ -17,6 +17,9 @@ REQUIRED_MIGRATIONS = {
     "006_create_product_brand_variant_catalogue.sql",
     "007_nested_package_specifications.sql",
     "008_product_inventory_units.sql",
+    "009_purchase_commercial_snapshots.sql",
+    "010_purchase_receipt_and_conversion_snapshots.sql",
+    "011_supplier_offer_review_history.sql",
 }
 
 
@@ -75,9 +78,24 @@ REQUIRED_SCHEMA = {
         "minimum_order_quantity",
         "purchase_price",
         "is_active",
+        "terms_version",
     },
     "supplier_offer_reviews": {
         "supplier_offer_id",
+    },
+    "supplier_offer_review_history": {
+        "id",
+        "supplier_offer_id",
+        "terms_version",
+        "package_evidence",
+        "price_evidence",
+        "moq_evidence",
+        "review_status",
+        "reviewer",
+        "reviewed_at",
+        "review_notes",
+        "created_at",
+        "updated_at",
     },
     "legacy_product_mapping": {
         "product_id",
@@ -247,6 +265,16 @@ class DatabaseAdapter:
         if connection is None:
             raise ValueError("An approved test connection is required.")
         self.connection = connection
+
+    def start_transaction(self):
+        """Start a new explicit transaction."""
+        if self.connection.in_transaction:
+            raise RuntimeError(
+                "Cannot start a transaction: "
+                "the database connection already has an active transaction."
+            )
+
+        self.connection.start_transaction()
 
     def execute(self, query, params=None):
         cursor = self.connection.cursor()

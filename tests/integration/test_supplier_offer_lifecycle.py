@@ -39,6 +39,7 @@ def offer_environment():
     }
 
     token = uuid.uuid4().hex[:12]
+
     try:
         cursor = db.execute(
             """
@@ -138,8 +139,10 @@ def offer_environment():
         # Every DELETE is restricted to an ID created by this fixture.
         try:
             cleanup = connection.cursor()
+
             try:
                 offer_ids = created["offer_ids"]
+
                 # Discover offers attached to this fixture's exact IDs.
                 # This also catches offers created before their IDs were recorded.
                 if (
@@ -168,70 +171,96 @@ def offer_environment():
                     discovered_offer_ids = []
 
                 offer_ids = sorted(
-                    set(created["offer_ids"]) | set(discovered_offer_ids)
+                    set(offer_ids) | set(discovered_offer_ids)
                 )
 
+                has_review_history = False
+
                 if offer_ids:
-                    placeholders = ", ".join(
-                        ["%s"] * len(offer_ids)
-                    )
+                    placeholders = ", ".join(["%s"] * len(offer_ids))
                     cleanup.execute(
-                        "DELETE FROM supplier_offer_reviews "
-                        f"WHERE supplier_offer_id IN ({placeholders})",
+                        "SELECT 1 FROM supplier_offer_review_history "
+                        f"WHERE supplier_offer_id IN ({placeholders}) LIMIT 1",
                         tuple(offer_ids),
                     )
-                    cleanup.execute(
-                        "DELETE FROM supplier_offers "
-                        f"WHERE id IN ({placeholders})",
-                        tuple(offer_ids),
-                    )
+                    has_review_history = cleanup.fetchone() is not None
 
-                if created["package_specification_id"] is not None:
-                    cleanup.execute(
-                        "DELETE FROM package_specifications WHERE id = %s",
-                        (created["package_specification_id"],),
-                    )
+                # Review history is append-only. Preserve the complete fixture
+                # dependency graph whenever an offer has historical reviews.
+                if not has_review_history:
+                    if offer_ids:
+                        placeholders = ", ".join(
+                            ["%s"] * len(offer_ids)
+                        )
 
-                if created["product_id"] is not None:
-                    cleanup.execute(
-                        "DELETE FROM legacy_product_mapping WHERE product_id = %s",
-                        (created["product_id"],),
-                    )
-                    cleanup.execute(
-                        "DELETE FROM products WHERE id = %s",
-                        (created["product_id"],),
-                    )
+                        cleanup.execute(
+                            "DELETE FROM supplier_offer_reviews "
+                            f"WHERE supplier_offer_id IN ({placeholders})",
+                            tuple(offer_ids),
+                        )
 
-                if created["supplier_id"] is not None:
-                    cleanup.execute(
-                        "DELETE FROM suppliers WHERE id = %s",
-                        (created["supplier_id"],),
-                    )
+                        cleanup.execute(
+                            "DELETE FROM supplier_offers "
+                            f"WHERE id IN ({placeholders})",
+                            tuple(offer_ids),
+                        )
 
-                if created["package_form_id"] is not None:
-                    cleanup.execute(
-                        "DELETE FROM package_forms WHERE id = %s",
-                        (created["package_form_id"],),
-                    )
+                    if created["package_specification_id"] is not None:
+                        cleanup.execute(
+                            """
+                            DELETE FROM package_specifications
+                            WHERE id = %s
+                            """,
+                            (created["package_specification_id"],),
+                        )
 
-                if created["unit_id"] is not None:
-                    cleanup.execute(
-                        "DELETE FROM units WHERE id = %s",
-                        (created["unit_id"],),
-                    )
+                    if created["product_id"] is not None:
+                        cleanup.execute(
+                            """
+                            DELETE FROM legacy_product_mapping
+                            WHERE product_id = %s
+                            """,
+                            (created["product_id"],),
+                        )
 
-                if created["category_id"] is not None:
-                    cleanup.execute(
-                        "DELETE FROM categories WHERE id = %s",
-                        (created["category_id"],),
-                    )
+                        cleanup.execute(
+                            "DELETE FROM products WHERE id = %s",
+                            (created["product_id"],),
+                        )
+
+                    if created["supplier_id"] is not None:
+                        cleanup.execute(
+                            "DELETE FROM suppliers WHERE id = %s",
+                            (created["supplier_id"],),
+                        )
+
+                    if created["package_form_id"] is not None:
+                        cleanup.execute(
+                            "DELETE FROM package_forms WHERE id = %s",
+                            (created["package_form_id"],),
+                        )
+
+                    if created["unit_id"] is not None:
+                        cleanup.execute(
+                            "DELETE FROM units WHERE id = %s",
+                            (created["unit_id"],),
+                        )
+
+                    if created["category_id"] is not None:
+                        cleanup.execute(
+                            "DELETE FROM categories WHERE id = %s",
+                            (created["category_id"],),
+                        )
 
                 connection.commit()
+
             finally:
                 cleanup.close()
+
         except Exception:
             connection.rollback()
             raise
+
         finally:
             connection.close()
 
@@ -256,6 +285,7 @@ def test_supplier_offer_create_update_and_activation_lifecycle(
     created["offer_ids"].append(offer_id)
 
     offer = service.get_offer(offer_id)
+
     assert offer is not None
     assert offer[0] == offer_id
     assert offer[1:4] == (supplier_id, product_id, package_id)
@@ -267,6 +297,7 @@ def test_supplier_offer_create_update_and_activation_lifecycle(
         row[0] == offer_id
         for row in service.get_offers_by_supplier(supplier_id)
     )
+
     assert any(
         row[0] == offer_id
         for row in service.get_offers_by_product(product_id)
@@ -292,6 +323,7 @@ def test_supplier_offer_create_update_and_activation_lifecycle(
     )
 
     updated = service.get_offer(offer_id)
+
     assert updated is not None
     assert Decimal(str(updated[4])) == Decimal("3.0000")
     assert Decimal(str(updated[5])) == Decimal("21.50")
@@ -299,11 +331,14 @@ def test_supplier_offer_create_update_and_activation_lifecycle(
     service.deactivate_offer(offer_id)
 
     inactive = service.get_offer(offer_id)
+
     assert inactive is not None
     assert inactive[6] in (False, 0)
+
     assert offer_id not in {
         row[0] for row in service.get_all_offers(active_only=True)
     }
+
     assert offer_id in {
         row[0] for row in service.get_all_offers(active_only=False)
     }
@@ -311,8 +346,10 @@ def test_supplier_offer_create_update_and_activation_lifecycle(
     service.activate_offer(offer_id)
 
     active = service.get_offer(offer_id)
+
     assert active is not None
     assert active[6] in (True, 1)
+
     assert offer_id in {
         row[0] for row in service.get_all_offers(active_only=True)
     }
@@ -340,21 +377,17 @@ def test_missing_supplier_offer_behavior(offer_environment):
 
 
 def test_supplier_offer_review_persistence(offer_environment):
-    """Verify review persistence, duplicate protection, and SQL text handling."""
-    import os
-
+    """Verify append-only review persistence and SQL text handling."""
     from database.supplier_offer_approval import (
         SupplierOfferEvidence,
         SupplierOfferReview,
     )
     from database.supplier_offer_review_service import save_review
 
-    service = offer_environment["service"]
-    db = offer_environment["db"]
     created = offer_environment["created"]
     database = os.environ["INVENTORY_TEST_DATABASE"]
 
-    offer_id = service.create_offer(
+    offer_id = offer_environment["service"].create_offer(
         supplier_id=created["supplier_id"],
         product_id=created["product_id"],
         package_specification_id=created["package_specification_id"],
@@ -374,36 +407,228 @@ def test_supplier_offer_review_persistence(offer_environment):
         review_notes="Verified: vendor's file \\ checked - verified",
     )
 
+    def read_reviews():
+        connection = connect_test_database()
+
+        try:
+            cursor = connection.cursor()
+
+            try:
+                cursor.execute(
+                    """
+                    SELECT terms_version,
+                           package_evidence,
+                           price_evidence,
+                           moq_evidence,
+                           review_status,
+                           reviewer,
+                           review_notes
+                    FROM supplier_offer_review_history
+                    WHERE supplier_offer_id = %s
+                    ORDER BY id ASC
+                    """,
+                    (offer_id,),
+                )
+                return cursor.fetchall()
+
+            finally:
+                cursor.close()
+
+        finally:
+            connection.close()
+
     save_review(database, offer_id, review)
 
-    def read_review():
-        cursor = db.execute(
-            """
-            SELECT package_evidence, price_evidence, moq_evidence,
-                   review_status, reviewer, review_notes
-            FROM supplier_offer_reviews
-            WHERE supplier_offer_id = %s
-            """,
-            (offer_id,),
-        )
-        try:
-            return cursor.fetchone()
-        finally:
-            cursor.close()
+    reviews = read_reviews()
 
-    original = read_review()
-    assert original is not None
-    assert original[0] == review.evidence.package_evidence
-    assert original[1] == review.evidence.price_evidence
-    assert original[2] == review.evidence.moq_evidence
-    assert original[3] == "APPROVED"
-    assert original[4] == review.reviewer
-    assert original[5] == review.review_notes
+    assert len(reviews) == 1
 
-    with pytest.raises(ValueError, match="already exists"):
-        save_review(database, offer_id, review)
+    original = reviews[0]
 
-    assert read_review() == original
+    assert original[0] == 1
+    assert original[1] == review.evidence.package_evidence
+    assert original[2] == review.evidence.price_evidence
+    assert original[3] == review.evidence.moq_evidence
+    assert original[4] == "APPROVED"
+    assert original[5] == review.reviewer
+    assert original[6] == review.review_notes
+
+    # A second review appends a new row; it must not replace the first.
+    save_review(database, offer_id, review)
+
+    reviews = read_reviews()
+
+    assert len(reviews) == 2
+    assert reviews[0] == original
+    assert reviews[1] == original
+    assert reviews[1][0] == original[0]
 
     with pytest.raises(ValueError, match="does not exist"):
         save_review(database, 2_000_000_000, review)
+
+
+def test_material_term_update_stales_previous_approval(offer_environment):
+    """Material changes invalidate approval without deleting review history."""
+    from database.supplier_offer_approval import (
+        SupplierOfferEvidence,
+        SupplierOfferReview,
+    )
+    from database.supplier_offer_review_service import save_review
+
+    created = offer_environment["created"]
+    database = os.environ["INVENTORY_TEST_DATABASE"]
+
+    offer_id = offer_environment["service"].create_offer(
+        supplier_id=created["supplier_id"],
+        product_id=created["product_id"],
+        package_specification_id=created["package_specification_id"],
+        minimum_order_quantity=Decimal("1.0000"),
+        purchase_price=Decimal("10.00"),
+    )
+    created["offer_ids"].append(offer_id)
+
+    review = SupplierOfferReview(
+        evidence=SupplierOfferEvidence(
+            package_evidence="Verified package specification",
+            price_evidence="Verified supplier quotation",
+            moq_evidence="Verified minimum order quantity",
+        ),
+        decision="APPROVED",
+        reviewer="Integration Test",
+        review_notes="Initial terms approved.",
+    )
+
+    def read_offer_state():
+        connection = connect_test_database()
+
+        try:
+            cursor = connection.cursor()
+
+            try:
+                cursor.execute(
+                    """
+                    SELECT terms_version, is_active
+                    FROM supplier_offers
+                    WHERE id = %s
+                    """,
+                    (offer_id,),
+                )
+                return cursor.fetchone()
+
+            finally:
+                cursor.close()
+
+        finally:
+            connection.close()
+
+    def read_review_versions():
+        connection = connect_test_database()
+
+        try:
+            cursor = connection.cursor()
+
+            try:
+                cursor.execute(
+                    """
+                    SELECT terms_version, review_status
+                    FROM supplier_offer_review_history
+                    WHERE supplier_offer_id = %s
+                    ORDER BY id ASC
+                    """,
+                    (offer_id,),
+                )
+                return cursor.fetchall()
+
+            finally:
+                cursor.close()
+
+        finally:
+            connection.close()
+
+    def read_effective_review_status():
+        # Use a fresh connection to avoid an old REPEATABLE READ snapshot.
+        connection = connect_test_database()
+
+        try:
+            reader = SupplierOfferService(DatabaseAdapter(connection))
+            return reader.get_effective_review_status(offer_id)
+
+        finally:
+            connection.close()
+
+    # Initial terms are version 1.
+    initial_state = read_offer_state()
+
+    assert initial_state is not None
+    assert initial_state[0] == 1
+
+    # Approve the initial terms.
+    save_review(database, offer_id, review)
+
+    assert read_effective_review_status() == "APPROVED"
+    assert read_review_versions() == [(1, "APPROVED")]
+
+    # Change a material term: the database trigger must increment the version.
+    offer_environment["service"].update_offer(
+        offer_id=offer_id,
+        supplier_id=created["supplier_id"],
+        product_id=created["product_id"],
+        package_specification_id=created["package_specification_id"],
+        minimum_order_quantity=Decimal("2.0000"),
+        purchase_price=Decimal("10.00"),
+        is_active=True,
+    )
+
+    updated_state = read_offer_state()
+
+    assert updated_state is not None
+    assert updated_state[0] == 2
+
+    # The old approval remains stored but is no longer effective.
+    assert read_review_versions() == [(1, "APPROVED")]
+    assert read_effective_review_status() is None
+
+    # A new approval for the changed terms restores eligibility.
+    updated_review = SupplierOfferReview(
+        evidence=SupplierOfferEvidence(
+            package_evidence="Reverified package specification",
+            price_evidence="Reverified supplier quotation",
+            moq_evidence="Reverified minimum order quantity",
+        ),
+        decision="APPROVED",
+        reviewer="Integration Test",
+        review_notes="Updated terms approved.",
+    )
+
+    save_review(database, offer_id, updated_review)
+
+    assert read_effective_review_status() == "APPROVED"
+    assert read_review_versions() == [
+        (1, "APPROVED"),
+        (2, "APPROVED"),
+    ]
+
+    # Activation changes are not material terms and must not increment version.
+    offer_environment["service"].deactivate_offer(offer_id)
+
+    inactive_state = read_offer_state()
+
+    assert inactive_state is not None
+    assert inactive_state[0] == 2
+    assert inactive_state[1] in (False, 0)
+
+    offer_environment["service"].activate_offer(offer_id)
+
+    active_state = read_offer_state()
+
+    assert active_state is not None
+    assert active_state[0] == 2
+    assert active_state[1] in (True, 1)
+
+    # Both historical reviews remain present and unchanged.
+    versions = read_review_versions()
+
+    assert versions == [
+        (1, "APPROVED"),
+        (2, "APPROVED"),
+    ]

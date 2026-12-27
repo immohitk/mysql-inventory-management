@@ -87,5 +87,35 @@ class TestSupplierOfferRepository(unittest.TestCase):
 
         self.cursor.close.assert_called_once()
 
+    def test_get_effective_review_status_returns_current_status(self):
+        self.cursor.fetchone.return_value = ("APPROVED",)
+
+        result = self.repository.get_effective_review_status(7)
+
+        self.assertEqual(result, "APPROVED")
+        query, params = self.db.execute.call_args.args
+        self.assertIn("supplier_offer_review_history", query)
+        self.assertIn("offer.terms_version = history.terms_version", query)
+        self.assertIn("ORDER BY history.id DESC", query)
+        self.assertIn("LIMIT 1", query)
+        self.assertEqual(params, (7,))
+        self.cursor.close.assert_called_once()
+
+    def test_get_effective_review_status_returns_none_without_current_review(self):
+        self.cursor.fetchone.return_value = None
+
+        result = self.repository.get_effective_review_status(7)
+
+        self.assertIsNone(result)
+        self.cursor.close.assert_called_once()
+
+    def test_get_effective_review_status_closes_cursor_when_fetch_fails(self):
+        self.cursor.fetchone.side_effect = RuntimeError("fetch failed")
+
+        with self.assertRaisesRegex(RuntimeError, "fetch failed"):
+            self.repository.get_effective_review_status(7)
+
+        self.cursor.close.assert_called_once()
+
 if __name__ == "__main__":
     unittest.main()

@@ -152,6 +152,16 @@ class SupplierOfferService:
         offer_id = self._validate_id(offer_id, "Offer ID")
         return self.repository.get_by_id(offer_id)
 
+    def get_offer_for_update(self, offer_id):
+        """Return and lock an offer inside the current transaction."""
+        offer_id = self._validate_id(offer_id, "Offer ID")
+        return self.repository.get_by_id_for_update(offer_id)
+
+    def get_effective_review_status(self, offer_id):
+        """Return the latest review status for the offer's current terms."""
+        offer_id = self._validate_id(offer_id, "Offer ID")
+        return self.repository.get_effective_review_status(offer_id)
+
     def get_all_offers(self, active_only=False):
         """Return offers ordered by ID, optionally excluding inactive offers."""
         if not isinstance(active_only, bool):

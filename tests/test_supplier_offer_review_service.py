@@ -90,7 +90,8 @@ class TestSupplierOfferReviewService(unittest.TestCase):
         database, sql = run_mysql.call_args.args
         self.assertEqual(database, self.DATABASE)
         self.assertIn("INSERT INTO supplier_offer_review_history", sql)
-        self.assertIn("o.id, o.terms_version", sql)
+        normalized_sql = " ".join(sql.split())
+        self.assertIn("o.id, o.terms_version", normalized_sql)
         self.assertIn("WHERE o.id = 7", sql)
         self.assertIn("SELECT ROW_COUNT()", sql)
         self.assertNotIn("supplier_offer_reviews", sql)
