@@ -609,7 +609,7 @@ class TestPackageContentService(unittest.TestCase):
 
     def test_list_contents_uses_parameterized_query(self):
         cursor = self._crud_cursor(
-            fetchall=[(7, 10, None, Decimal("12"), 2, "Piece", "COUNT",
+            fetchall=[(7, 10, None, Decimal("12"), 2, "Piece", "pcs", "COUNT",
                        None, None, 20, "Box")]
         )
         self.db.execute.return_value = cursor
@@ -622,6 +622,73 @@ class TestPackageContentService(unittest.TestCase):
         self.assertIn("WHERE pc.package_specification_id = %s", query)
         self.assertEqual(params, (10,))
         cursor.close.assert_called_once()
+
+    def test_package_snapshot_data_captures_nested_hierarchy(self):
+        self.service._fetchone = MagicMock(
+            return_value=(10, "Outer case", 3, "Case")
+        )
+        root_rows = [
+            (7, 10, None, Decimal("2.0000"), 2, "Pack", "pk", "COUNT",
+             None, None, 20, "Inner pack"),
+        ]
+        nested_rows = [
+            (8, 20, None, Decimal("6.0000"), 1, "Bottle", "btl", "COUNT",
+             None, None, None, None),
+        ]
+        self.service.list_contents = MagicMock(
+            side_effect=[root_rows, nested_rows]
+        )
+
+        result = self.service.get_package_snapshot_data(10)
+
+        self.assertEqual(result["package_name"], "Outer case")
+        self.assertEqual(result["package_form_name"], "Case")
+        self.assertEqual(len(result["content_nodes"]), 2)
+        self.assertIsNone(result["content_nodes"][0]["parent_index"])
+        self.assertEqual(result["content_nodes"][0]["ordering_source"], "CAPTURE")
+        self.assertEqual(result["content_nodes"][1]["parent_index"], 0)
+        self.assertEqual(result["content_nodes"][1]["unit_code"], "btl")
+
+    def test_package_snapshot_data_rejects_parent_content_cycle(self):
+        self.service._fetchone = MagicMock(
+            return_value=(10, "Outer case", 3, "Case")
+        )
+        self.service.list_contents = MagicMock(
+            return_value=[
+                (7, 10, 8, Decimal("1"), 2, "Pack A", "pk", "COUNT",
+                 None, None, None, None),
+                (8, 10, 7, Decimal("1"), 2, "Pack B", "pk", "COUNT",
+                 None, None, None, None),
+            ]
+        )
+
+        with self.assertRaisesRegex(ValueError, "Parent-content cycle"):
+            self.service.get_package_snapshot_data(10)
+
+    def test_package_snapshot_data_rejects_nested_specification_cycle(self):
+        self.service._fetchone = MagicMock(
+            return_value=(10, "Outer case", 3, "Case")
+        )
+        self.service.list_contents = MagicMock(
+            side_effect=[
+                [(7, 10, None, Decimal("1"), 2, "Pack", "pk", "COUNT",
+                  None, None, 20, "Inner pack")],
+                [(8, 20, None, Decimal("1"), 2, "Outer", "out", "COUNT",
+                  None, None, 10, "Outer case")],
+            ]
+        )
+
+        with self.assertRaisesRegex(ValueError, "cycle"):
+            self.service.get_package_snapshot_data(10)
+
+    def test_package_snapshot_data_rejects_missing_package(self):
+        self.service._fetchone = MagicMock(return_value=None)
+
+        with self.assertRaisesRegex(ValueError, "does not exist"):
+            self.service.get_package_snapshot_data(10)
+
+        self.service.list_contents = MagicMock()
+        self.service.list_contents.assert_not_called()
 
     def test_update_content_rejects_missing_record(self):
         def execute(query, params=()):

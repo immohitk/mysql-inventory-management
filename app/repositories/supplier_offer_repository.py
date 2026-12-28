@@ -5,7 +5,7 @@ class SupplierOfferRepository:
     _SELECT_COLUMNS = """
         id, supplier_id, product_id, package_specification_id,
         minimum_order_quantity, purchase_price, is_active,
-        created_at, updated_at
+        created_at, updated_at, terms_version
     """
 
     def __init__(self, db):

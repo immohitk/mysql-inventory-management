@@ -4,6 +4,9 @@ from unittest.mock import MagicMock, patch
 
 from tests.integration.test_database import (
     _validate_required_schema,
+    _validate_required_triggers,
+    REQUIRED_MIGRATIONS,
+    REQUIRED_TRIGGERS,
     connect_test_database,
 )
 
@@ -95,7 +98,31 @@ class TestIntegrationDatabaseSafety(unittest.TestCase):
 
         mock_connect.assert_not_called()
 
-    
+
+
+    def test_requires_migrations_through_014(self):
+        self.assertIn(
+            "013_purchase_snapshot_immutability.sql", REQUIRED_MIGRATIONS
+        )
+        self.assertIn(
+            "014_purchase_inline_snapshot_immutability.sql", REQUIRED_MIGRATIONS
+        )
+
+    def test_trigger_validator_rejects_missing_snapshot_triggers(self):
+        cursor = MagicMock()
+        cursor.fetchall.return_value = []
+
+        with self.assertRaisesRegex(RuntimeError, "Required snapshot triggers"):
+            _validate_required_triggers(cursor)
+
+    def test_trigger_validator_accepts_all_snapshot_triggers(self):
+        cursor = MagicMock()
+        cursor.fetchall.return_value = [(name,) for name in REQUIRED_TRIGGERS]
+
+        _validate_required_triggers(cursor)
+        cursor.execute.assert_called_once()
+
+
     def test_schema_validator_rejects_missing_table_columns(self):
         cursor = MagicMock()
         cursor.fetchall.return_value = []

@@ -2719,6 +2719,139 @@ def recover_supplier_offer_review_history_migration(database, safe_version):
         "without re-executing its SQL."
     )
 
+def validate_purchase_offer_terms_snapshot_migration(database):
+    """Verify the Migration 012 column and CHECK constraint before recording."""
+    sql = """
+        SELECT
+            (
+                SELECT COUNT(*)
+                FROM INFORMATION_SCHEMA.COLUMNS
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND TABLE_NAME = 'purchase_item_offer_snapshots'
+                  AND COLUMN_NAME = 'offer_terms_version_snapshot'
+                  AND LOWER(COLUMN_TYPE) = 'int unsigned'
+                  AND IS_NULLABLE = 'YES'
+            ),
+            (
+                SELECT COUNT(*)
+                FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS
+                WHERE CONSTRAINT_SCHEMA = DATABASE()
+                  AND TABLE_NAME = 'purchase_item_offer_snapshots'
+                  AND CONSTRAINT_NAME =
+                      'chk_purchase_offer_snapshot_terms_version'
+                  AND CONSTRAINT_TYPE = 'CHECK'
+            )
+    """
+    result = run_mysql(database, sql)
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Migration 012 post-migration validation failed: "
+            + result.stderr.strip()
+        )
+
+    values = result.stdout.strip().split("\t")
+    if len(values) != 2:
+        raise RuntimeError(
+            "Migration 012 validation returned an unexpected result."
+        )
+    try:
+        actual = tuple(map(int, values))
+    except ValueError as exc:
+        raise RuntimeError(
+            "Migration 012 validation returned invalid counts."
+        ) from exc
+    if actual != (1, 1):
+        raise RuntimeError(
+            "Migration 012 schema validation failed: "
+            f"column_and_constraint_counts={actual}, expected=(1, 1). "
+            "Migration history was not updated."
+        )
+
+
+
+def validate_purchase_snapshot_immutability_migration(database):
+    """Verify both append-only triggers exist for all 12 snapshot tables."""
+    expected_triggers = [
+        "trg_pi_offer_snapshots_no_update", "trg_pi_offer_snapshots_no_delete",
+        "trg_pi_package_snapshots_no_update", "trg_pi_package_snapshots_no_delete",
+        "trg_pi_package_content_snapshots_no_update", "trg_pi_package_content_snapshots_no_delete",
+        "trg_pf_components_no_update", "trg_pf_components_no_delete",
+        "trg_pf_component_allocations_no_update", "trg_pf_component_allocations_no_delete",
+        "trg_pi_receipt_snapshots_no_update", "trg_pi_receipt_snapshots_no_delete",
+        "trg_pi_delivery_discrepancy_snapshots_no_update", "trg_pi_delivery_discrepancy_snapshots_no_delete",
+        "trg_pi_condition_classification_snapshots_no_update", "trg_pi_condition_classification_snapshots_no_delete",
+        "trg_pi_condition_snapshots_no_update", "trg_pi_condition_snapshots_no_delete",
+        "trg_pi_content_snapshots_no_update", "trg_pi_content_snapshots_no_delete",
+        "trg_pi_conversion_chains_no_update", "trg_pi_conversion_chains_no_delete",
+        "trg_pi_conversion_snapshots_no_update", "trg_pi_conversion_snapshots_no_delete",
+    ]
+    names = ", ".join("'" + name + "'" for name in expected_triggers)
+    result = run_mysql(database, f"""
+        SELECT COUNT(*)
+        FROM INFORMATION_SCHEMA.TRIGGERS
+        WHERE TRIGGER_SCHEMA = DATABASE()
+          AND TRIGGER_NAME IN ({names})
+          AND ACTION_TIMING = 'BEFORE'
+          AND EVENT_MANIPULATION IN ('UPDATE', 'DELETE')
+    """)
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Migration 013 trigger validation failed: " + result.stderr.strip()
+        )
+    try:
+        actual = int(result.stdout.strip())
+    except ValueError as exc:
+        raise RuntimeError(
+            "Migration 013 trigger validation returned an invalid count."
+        ) from exc
+    if actual != len(expected_triggers):
+        raise RuntimeError(
+            "Migration 013 schema validation failed: "
+            f"trigger_count={actual}, expected={len(expected_triggers)}. "
+            "Migration history was not updated."
+        )
+
+
+def validate_purchase_inline_snapshot_immutability_migration(database):
+    """Verify header and line inline snapshot protection triggers exist."""
+    expected_triggers = {
+        "trg_purchases_inline_snapshot_immutable": "UPDATE",
+        "trg_purchase_items_inline_snapshot_immutable": "UPDATE",
+        "trg_purchase_financial_allocations_header_only": "INSERT",
+        "trg_purchases_inline_snapshot_no_delete": "DELETE",
+        "trg_purchase_items_inline_snapshot_no_delete": "DELETE",
+    }
+    names = ", ".join("'" + name + "'" for name in expected_triggers)
+    event_checks = " OR ".join(
+        f"(TRIGGER_NAME = '{name}' AND EVENT_MANIPULATION = '{event}')"
+        for name, event in expected_triggers.items()
+    )
+    result = run_mysql(database, f"""
+        SELECT COUNT(*)
+        FROM INFORMATION_SCHEMA.TRIGGERS
+        WHERE TRIGGER_SCHEMA = DATABASE()
+          AND TRIGGER_NAME IN ({names})
+          AND ACTION_TIMING = 'BEFORE'
+          AND ({event_checks})
+    """)
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Migration 014 trigger validation failed: " + result.stderr.strip()
+        )
+    try:
+        actual = int(result.stdout.strip())
+    except ValueError as exc:
+        raise RuntimeError(
+            "Migration 014 trigger validation returned an invalid count."
+        ) from exc
+    if actual != len(expected_triggers):
+        raise RuntimeError(
+            "Migration 014 schema validation failed: "
+            f"trigger_count={actual}, expected={len(expected_triggers)}. "
+            "Migration history was not updated."
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Apply migrations to an isolated test database."
@@ -2897,6 +3030,11 @@ def main():
         "011_supplier_offer_review_history.sql": {
             "supplier_offer_review_history",
         },
+        # Migration 012 alters a table created by migration 009; it does not
+        # create a new table and must not participate in table-presence checks.
+        "012_purchase_offer_terms_version_snapshot.sql": set(),
+        "013_purchase_snapshot_immutability.sql": set(),
+        "014_purchase_inline_snapshot_immutability.sql": set(),
     }
 
     migration_versions = {migration.name for migration in migrations}
@@ -3139,6 +3277,12 @@ def main():
             if version == "011_supplier_offer_review_history.sql":
                 validate_supplier_offer_review_history_schema(database)
                 validate_supplier_offer_review_history_backfill(database)
+            elif version == "012_purchase_offer_terms_version_snapshot.sql":
+                validate_purchase_offer_terms_snapshot_migration(database)
+            elif version == "013_purchase_snapshot_immutability.sql":
+                validate_purchase_snapshot_immutability_migration(database)
+            elif version == "014_purchase_inline_snapshot_immutability.sql":
+                validate_purchase_inline_snapshot_immutability_migration(database)
 
             print(f"SKIP: {version} already recorded")
             continue
@@ -3195,6 +3339,12 @@ def main():
         elif version == "011_supplier_offer_review_history.sql":
             validate_supplier_offer_review_history_schema(database)
             validate_supplier_offer_review_history_backfill(database)
+        elif version == "012_purchase_offer_terms_version_snapshot.sql":
+            validate_purchase_offer_terms_snapshot_migration(database)
+        elif version == "013_purchase_snapshot_immutability.sql":
+            validate_purchase_snapshot_immutability_migration(database)
+        elif version == "014_purchase_inline_snapshot_immutability.sql":
+            validate_purchase_inline_snapshot_immutability_migration(database)
 
         # Record success only after the complete SQL file succeeds.
         result = run_mysql(

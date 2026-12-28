@@ -531,6 +531,18 @@ class TestMigrationRunner(unittest.TestCase):
                 stderr="",
             ),  # 011 backfill postflight validation
             MagicMock(returncode=0, stdout="", stderr=""),  # Record 011
+            MagicMock(returncode=0, stdout="0", stderr=""),  # 012 not recorded
+            MagicMock(returncode=0, stdout="", stderr=""),  # Apply 012
+            MagicMock(returncode=0, stdout="1\t1", stderr=""),  # 012 postflight
+            MagicMock(returncode=0, stdout="", stderr=""),  # Record 012
+            MagicMock(returncode=0, stdout="0", stderr=""),  # 013 not recorded
+            MagicMock(returncode=0, stdout="", stderr=""),  # Apply 013
+            MagicMock(returncode=0, stdout="24", stderr=""),  # 013 trigger validation
+            MagicMock(returncode=0, stdout="", stderr=""),  # Record 013
+            MagicMock(returncode=0, stdout="0", stderr=""),  # 014 not recorded
+            MagicMock(returncode=0, stdout="", stderr=""),  # Apply 014
+            MagicMock(returncode=0, stdout="5", stderr=""),  # 014 trigger validation
+            MagicMock(returncode=0, stdout="", stderr=""),  # Record 014
         ]
 
         with patch(
@@ -558,6 +570,9 @@ class TestMigrationRunner(unittest.TestCase):
                 "009_purchase_commercial_snapshots.sql",
                 "010_purchase_receipt_and_conversion_snapshots.sql",
                 "011_supplier_offer_review_history.sql",
+                "012_purchase_offer_terms_version_snapshot.sql",
+                "013_purchase_snapshot_immutability.sql",
+                "014_purchase_inline_snapshot_immutability.sql",
             ],
         )
 
@@ -1955,6 +1970,54 @@ class TestPurchaseReceiptSnapshotMigration(unittest.TestCase):
             "post-migration validation failed",
         ):
             migrate.validate_purchase_receipt_snapshot_migration(
+                "inventory_migration_test"
+            )
+
+
+class TestPurchaseOfferTermsSnapshotMigration(unittest.TestCase):
+    @patch("database.migrate.run_mysql")
+    def test_postflight_validates_nullable_unsigned_version_and_check(self, run_mysql):
+        run_mysql.return_value = MagicMock(
+            returncode=0,
+            stdout="1\t1\n",
+            stderr="",
+        )
+
+        migrate.validate_purchase_offer_terms_snapshot_migration(
+            "inventory_migration_test"
+        )
+
+        sql = run_mysql.call_args.args[1]
+        self.assertIn("INFORMATION_SCHEMA.COLUMNS", sql)
+        self.assertIn("offer_terms_version_snapshot", sql)
+        self.assertIn("int unsigned", sql)
+        self.assertIn("IS_NULLABLE = 'YES'", sql)
+        self.assertIn("INFORMATION_SCHEMA.TABLE_CONSTRAINTS", sql)
+        self.assertIn("chk_purchase_offer_snapshot_terms_version", sql)
+
+    @patch("database.migrate.run_mysql")
+    def test_postflight_rejects_incomplete_schema(self, run_mysql):
+        run_mysql.return_value = MagicMock(
+            returncode=0,
+            stdout="1\t0\n",
+            stderr="",
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "schema validation failed"):
+            migrate.validate_purchase_offer_terms_snapshot_migration(
+                "inventory_migration_test"
+            )
+
+    @patch("database.migrate.run_mysql")
+    def test_postflight_rejects_inspection_failure(self, run_mysql):
+        run_mysql.return_value = MagicMock(
+            returncode=1,
+            stdout="",
+            stderr="inspection failed",
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "post-migration validation failed"):
+            migrate.validate_purchase_offer_terms_snapshot_migration(
                 "inventory_migration_test"
             )
 

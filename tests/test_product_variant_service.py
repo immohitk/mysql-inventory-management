@@ -227,7 +227,7 @@ class TestProductVariantService(unittest.TestCase):
         self.assertEqual(params, ("%15KG%",) * 3)
         cursor.close.assert_called_once()
 
-    
+
     def test_update_variant_commits(self):
         unit_cursor = MagicMock()
         unit_cursor.fetchone.return_value = (3,)

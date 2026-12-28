@@ -16,6 +16,7 @@ class TestPurchaseServiceTransaction(unittest.TestCase):
 
         self.purchase = {
             "supplier_id": 1,
+            "supplier_name_snapshot": "Test Supplier",
             "purchase_date": "2026-12-15",
             "total_amount": Decimal("25.00"),
             "items": [
@@ -32,6 +33,10 @@ class TestPurchaseServiceTransaction(unittest.TestCase):
             return_value=self.purchase
         )
         self.service.repository.create_purchase.return_value = 101
+        self.service.repository.update_purchase_commercial_identity.return_value = 1
+        self.service.repository.update_purchase_item_identity_snapshots.return_value = 1
+        self.service.repository.persist_purchase_item_inline_snapshots.return_value = 1
+        self.service.repository.persist_purchase_item_inline_snapshots.return_value = 1
 
     def test_success_starts_transaction_and_commits_once(self):
         result = self.service.save_purchase(
@@ -47,11 +52,255 @@ class TestPurchaseServiceTransaction(unittest.TestCase):
 
         self.service.create_purchase.assert_called_once()
         self.service.repository.create_purchase.assert_called_once()
+        self.service.repository.update_purchase_commercial_identity.assert_called_once_with(
+            purchase_id=101,
+            supplier_name_snapshot=self.purchase["supplier_name_snapshot"],
+            currency_code=None,
+        )
         self.service.repository.create_purchase_item.assert_called_once()
         self.service.inventory.stock_in.assert_called_once_with(
             product_id=10,
             quantity=2,
         )
+
+    def test_explicit_currency_code_is_persisted_on_purchase_header(self):
+        self.purchase["currency_code"] = "INR"
+        self.service.save_purchase(
+            1,
+            "2026-12-15",
+            [{"product_id": 10, "quantity": 2, "unit_cost": "12.50"}],
+            currency_code="INR",
+        )
+
+        self.service.create_purchase.assert_called_once_with(
+            1,
+            "2026-12-15",
+            [{"product_id": 10, "quantity": 2, "unit_cost": "12.50"}],
+            currency_code="INR",
+        )
+        self.service.repository.update_purchase_commercial_identity.assert_called_once_with(
+            purchase_id=101,
+            supplier_name_snapshot="Test Supplier",
+            currency_code="INR",
+        )
+
+    def test_currency_code_validation_rejects_ambiguous_values(self):
+        for invalid_code in ("inr", "IN", "INR1", "₹INR", 356, "I N"):
+            with self.subTest(currency_code=invalid_code):
+                with self.assertRaises(ValueError):
+                    self.service._validate_currency_code(invalid_code)
+
+    def test_currency_code_validation_allows_legacy_missing_value(self):
+        self.assertIsNone(self.service._validate_currency_code(None))
+
+    def test_create_purchase_carries_explicit_currency_code(self):
+        service = PurchaseService.__new__(PurchaseService)
+        service._validate_supplier = MagicMock()
+        service._get_supplier_name_snapshot = MagicMock(
+            return_value="Test Supplier"
+        )
+        service.prepare_purchase_items = MagicMock(return_value=[])
+        service.calculate_total = MagicMock(
+            return_value=Decimal("0.00")
+        )
+
+        result = service.create_purchase(
+            1, "2026-12-15", [{"product_id": 10}], currency_code="USD"
+        )
+
+        self.assertEqual(result["currency_code"], "USD")
+
+    def test_create_purchase_rejects_invalid_currency_before_preparation(self):
+        service = PurchaseService.__new__(PurchaseService)
+        service._validate_supplier = MagicMock()
+
+        with self.assertRaises(ValueError):
+            service.create_purchase(
+                1, "2026-12-15", [], currency_code="usd"
+            )
+
+        service._validate_supplier.assert_not_called()
+
+    def test_package_aware_purchase_does_not_stock_in_ordered_quantity(self):
+        self.purchase["items"][0].update({
+            "supplier_offer_id": 55,
+            "package_specification_id": 77,
+            "package_snapshot_data": {"contents": []},
+            "invoice_line_amount": Decimal("25.00"),
+            "offer_price_snapshot": Decimal("125.00"),
+            "offer_moq_snapshot": Decimal("2.0000"),
+            "offer_price_basis_snapshot": "PACKAGE_SPECIFICATION",
+        })
+        self.service.repository.create_purchase_item.return_value = 202
+        self.service.repository.update_purchase_item_package_identity.return_value = 1
+        self.service.repository.persist_purchase_item_inline_snapshots.return_value = 1
+        self.service.repository.persist_purchase_item_package_snapshot.return_value = 1
+        self.service.repository.update_purchase_item_identity_snapshots.return_value = 1
+        self.service.repository.persist_purchase_item_inline_snapshots.return_value = 1
+
+        self.service.save_purchase(
+            1, "2026-12-15", [{"product_id": 10, "quantity": 2, "unit_cost": "12.50"}]
+        )
+
+        self.service.inventory.stock_in.assert_not_called()
+
+    def test_selected_offer_terms_are_persisted_for_purchase_line(self):
+        self.purchase["items"][0].update(
+            {
+                "supplier_offer_id": 55,
+                "offer_price_snapshot": Decimal("125.00"),
+                "offer_moq_snapshot": Decimal("2.0000"),
+                "offer_price_basis_snapshot": "PACKAGE_SPECIFICATION",
+                "offer_terms_version": 3,
+            }
+        )
+        self.service.repository.create_purchase_item.return_value = 202
+
+        self.service.save_purchase(
+            1,
+            "2026-12-15",
+            [{"product_id": 10, "quantity": 2, "unit_cost": "12.50"}],
+        )
+
+        self.service.repository.create_purchase_item_offer_snapshot.assert_called_once_with(
+            purchase_item_id=202,
+            source_supplier_offer_id=55,
+            offer_price_snapshot=Decimal("125.00"),
+            offer_moq_snapshot=Decimal("2.0000"),
+            offer_price_basis_snapshot="PACKAGE_SPECIFICATION",
+            offer_terms_version_snapshot=3,
+        )
+        self.service.db.commit.assert_called_once_with()
+
+    def test_offer_and_product_identity_are_written_in_one_inline_snapshot_update(self):
+        self.purchase["items"][0].update(
+            {
+                "supplier_offer_id": 55,
+                "offer_price_snapshot": Decimal("125.00"),
+                "offer_moq_snapshot": Decimal("2.0000"),
+                "offer_price_basis_snapshot": "PACKAGE_SPECIFICATION",
+                "product_sku_snapshot": "SKU-10",
+                "product_name_snapshot": "Test Product",
+            }
+        )
+        self.service.repository.create_purchase_item.return_value = 202
+
+        self.service.save_purchase(
+            1,
+            "2026-12-15",
+            [{"product_id": 10, "quantity": 2, "unit_cost": "12.50"}],
+        )
+
+        call_kwargs = self.service.repository.persist_purchase_item_inline_snapshots.call_args.kwargs
+        self.assertEqual(call_kwargs["purchase_item_id"], 202)
+        self.assertEqual(call_kwargs["product_sku_snapshot"], "SKU-10")
+        self.assertEqual(call_kwargs["product_name_snapshot"], "Test Product")
+        self.assertEqual(call_kwargs["supplier_offer_id"], 55)
+        self.service.repository.persist_purchase_item_inline_snapshots.assert_called_once()
+        self.service.repository.update_purchase_item_identity_snapshots.assert_not_called()
+
+    def test_package_identity_and_snapshot_are_persisted_for_purchase_line(self):
+        snapshot_data = {
+            "source_package_specification_id": 20,
+            "package_name": "Carton",
+            "package_form_id": 3,
+            "package_form_name": "Carton",
+            "content_nodes": [],
+        }
+        self.purchase["items"][0].update(
+            {
+                "supplier_offer_id": 55,
+                "package_specification_id": 20,
+                "offer_price_snapshot": Decimal("125.00"),
+                "offer_moq_snapshot": Decimal("2.0000"),
+                "offer_price_basis_snapshot": "PACKAGE_SPECIFICATION",
+                "invoice_line_amount": Decimal("24.00"),
+                "package_snapshot_data": snapshot_data,
+            }
+        )
+        self.service.repository.create_purchase_item.return_value = 202
+        self.service.repository.update_purchase_item_package_identity.return_value = 1
+        self.service.repository.persist_purchase_item_inline_snapshots.return_value = 1
+
+        self.service.save_purchase(
+            1,
+            "2026-12-15",
+            [{"product_id": 10, "quantity": 2, "unit_cost": "12.50"}],
+        )
+
+        call_kwargs = self.service.repository.persist_purchase_item_inline_snapshots.call_args.kwargs
+        self.assertEqual(call_kwargs["purchase_item_id"], 202)
+        self.assertEqual(call_kwargs["supplier_offer_id"], 55)
+        self.assertEqual(call_kwargs["package_specification_id"], 20)
+        self.assertEqual(call_kwargs["ordered_package_count"], Decimal("2"))
+        self.assertEqual(call_kwargs["invoice_line_amount"], Decimal("24.00"))
+        self.assertTrue(call_kwargs["package_aware"])
+        self.service.repository.persist_purchase_item_package_snapshot.assert_called_once_with(
+            purchase_item_id=202,
+            snapshot_version=1,
+            snapshot_data=snapshot_data,
+        )
+        self.service.repository.persist_purchase_item_inline_snapshots.assert_called_once()
+        self.service.repository.update_purchase_item_identity_snapshots.assert_not_called()
+
+    def test_package_snapshot_failure_rolls_back_purchase(self):
+        self.purchase["items"][0].update(
+            {
+                "supplier_offer_id": 55,
+                "package_specification_id": 20,
+                "offer_price_snapshot": Decimal("125.00"),
+                "offer_moq_snapshot": Decimal("2.0000"),
+                "offer_price_basis_snapshot": "PACKAGE_SPECIFICATION",
+                "invoice_line_amount": Decimal("25.00"),
+                "package_snapshot_data": {
+                    "source_package_specification_id": 20,
+                    "package_name": "Carton",
+                    "package_form_id": 3,
+                    "package_form_name": "Carton",
+                    "content_nodes": [],
+                },
+            }
+        )
+        self.service.repository.update_purchase_item_package_identity.return_value = 1
+        self.service.repository.persist_purchase_item_inline_snapshots.return_value = 1
+        self.service.repository.persist_purchase_item_package_snapshot.side_effect = (
+            RuntimeError("package snapshot insert failed")
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "package snapshot insert failed"):
+            self.service.save_purchase(
+                1,
+                "2026-12-15",
+                [{"product_id": 10, "quantity": 2, "unit_cost": "12.50"}],
+            )
+
+        self.service.db.rollback.assert_called_once_with()
+        self.service.db.commit.assert_not_called()
+        self.service.inventory.stock_in.assert_not_called()
+
+    def test_offer_snapshot_failure_rolls_back_purchase(self):
+        self.purchase["items"][0].update(
+            {
+                "supplier_offer_id": 55,
+                "offer_price_snapshot": Decimal("125.00"),
+                "offer_moq_snapshot": Decimal("2.0000"),
+                "offer_price_basis_snapshot": "PACKAGE_SPECIFICATION",
+            }
+        )
+        self.service.repository.create_purchase_item_offer_snapshot.side_effect = (
+            RuntimeError("offer snapshot insert failed")
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "offer snapshot insert failed"):
+            self.service.save_purchase(
+                1,
+                "2026-12-15",
+                [{"product_id": 10, "quantity": 2, "unit_cost": "12.50"}],
+            )
+
+        self.service.db.rollback.assert_called_once_with()
+        self.service.db.commit.assert_not_called()
+        self.service.inventory.stock_in.assert_not_called()
 
     def test_transaction_starts_before_purchase_validation(self):
         events = []
@@ -173,6 +422,7 @@ class TestPurchaseServiceTransaction(unittest.TestCase):
     def test_later_stock_failure_rolls_back_entire_purchase(self):
         purchase = {
             "supplier_id": 1,
+            "supplier_name_snapshot": "Test Supplier",
             "purchase_date": "2026-12-15",
             "total_amount": Decimal("35.00"),
             "items": [
@@ -261,6 +511,7 @@ class TestPurchaseServiceIntegerValidation(unittest.TestCase):
 
 class TestPurchaseServiceInitialization(unittest.TestCase):
 
+    @patch("app.services.purchase_service.PackageContentService")
     @patch("app.services.purchase_service.SupplierOfferService")
     @patch("app.services.purchase_service.InventoryService")
     @patch("app.services.purchase_service.PurchaseRepository")
@@ -269,6 +520,7 @@ class TestPurchaseServiceInitialization(unittest.TestCase):
         repository_class,
         inventory_class,
         supplier_offer_class,
+        package_content_class,
     ):
         db = MagicMock()
 
@@ -280,10 +532,12 @@ class TestPurchaseServiceInitialization(unittest.TestCase):
         repository_class.assert_called_once_with(db)
         inventory_class.assert_called_once_with(db)
         supplier_offer_class.assert_called_once_with(db)
+        package_content_class.assert_called_once_with(db)
 
         service.close()
         db.close.assert_not_called()
 
+    @patch("app.services.purchase_service.PackageContentService")
     @patch("app.services.purchase_service.SupplierOfferService")
     @patch("app.services.purchase_service.DatabaseConnection")
     @patch("app.services.purchase_service.InventoryService")
@@ -294,6 +548,7 @@ class TestPurchaseServiceInitialization(unittest.TestCase):
         inventory_class,
         database_class,
         supplier_offer_class,
+        package_content_class,
     ):
         db = MagicMock()
         database_class.return_value = db
@@ -303,6 +558,7 @@ class TestPurchaseServiceInitialization(unittest.TestCase):
         self.assertIs(service.db, db)
         self.assertTrue(service._owns_connection)
         supplier_offer_class.assert_called_once_with(db)
+        package_content_class.assert_called_once_with(db)
 
         service.close()
 
@@ -325,6 +581,7 @@ class TestSupplierOfferValidation(unittest.TestCase):
             1,    # active
             None,
             None,
+            3,    # terms version
         )
 
         self.service.supplier_offers.get_offer_for_update.return_value = (
@@ -351,6 +608,37 @@ class TestSupplierOfferValidation(unittest.TestCase):
 
         self.assertEqual(result, self.valid_offer)
         self.service.supplier_offers.get_offer_for_update.assert_called_once_with(101)
+
+    def test_missing_terms_version_is_rejected(self):
+        self.service.supplier_offers.get_offer_for_update.return_value = (
+            self.valid_offer[:9]
+        )
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "missing its terms version",
+        ):
+            self._validate()
+
+    def test_invalid_terms_versions_are_rejected(self):
+        for version in (None, 0, -1, True, "3"):
+            with self.subTest(version=version):
+                offer = list(self.valid_offer)
+                offer[9] = version
+                self.service.supplier_offers.get_offer_for_update.return_value = (
+                    tuple(offer)
+                )
+
+                with self.assertRaisesRegex(
+                    ValueError,
+                    "terms version must be a positive integer",
+                ):
+                    self._validate()
+
+    def test_positive_terms_version_is_preserved(self):
+        result = self._validate()
+
+        self.assertEqual(result[9], 3)
 
     def test_missing_offer_is_rejected(self):
         self.service.supplier_offers.get_offer_for_update.return_value = None
@@ -637,5 +925,172 @@ class TestPurchaseServicePreparation(unittest.TestCase):
         self.service.db.execute.assert_not_called()
 
 
+class TestPurchaseServiceMOQ(unittest.TestCase):
+
+    def setUp(self):
+        self.service = PurchaseService.__new__(PurchaseService)
+        self.service.db = MagicMock()
+        self.service._validate_product = MagicMock()
+        self.service.package_contents = MagicMock()
+        self.service.package_contents.get_package_snapshot_data.return_value = {
+            "source_package_specification_id": 20,
+            "package_name": "Carton",
+            "package_form_id": 3,
+            "package_form_name": "Carton",
+            "content_nodes": [],
+        }
+        self.service._validate_supplier_offer = MagicMock(
+            return_value=(
+                101, 1, 10, 20,
+                Decimal("5.0000"),
+                Decimal("12.50"),
+                1, None, None, 3,
+            )
+        )
+
+    def test_purchase_quantity_below_supplier_moq_is_rejected(self):
+        items = [{
+            "supplier_offer_id": 101,
+            "package_specification_id": 20,
+            "product_id": 10,
+            "quantity": 4,
+            "unit_cost": "12.50",
+            "invoice_line_amount": "50.00",
+        }]
+
+        with self.assertRaisesRegex(ValueError, "minimum order quantity"):
+            self.service.prepare_purchase_items(items, supplier_id=1)
+
+    def test_purchase_quantity_equal_to_supplier_moq_is_allowed(self):
+        items = [{
+            "supplier_offer_id": 101,
+            "package_specification_id": 20,
+            "product_id": 10,
+            "quantity": 5,
+            "unit_cost": "12.50",
+            "invoice_line_amount": "62.50",
+        }]
+
+        result = self.service.prepare_purchase_items(items, supplier_id=1)
+
+        self.assertEqual(result[0]["quantity"], 5)
+        self.assertEqual(result[0]["subtotal"], Decimal("62.50"))
+        self.assertEqual(result[0]["invoice_line_amount"], Decimal("62.50"))
+        self.assertEqual(result[0]["supplier_offer_id"], 101)
+        self.assertEqual(result[0]["package_specification_id"], 20)
+        self.assertEqual(
+            result[0]["offer_price_snapshot"], Decimal("12.50")
+        )
+        self.assertEqual(
+            result[0]["offer_moq_snapshot"], Decimal("5.0000")
+        )
+        self.assertEqual(
+            result[0]["offer_price_basis_snapshot"],
+            "PACKAGE_SPECIFICATION",
+        )
+        self.assertEqual(result[0]["offer_terms_version"], 3)
+
+    def test_package_aware_purchase_requires_explicit_invoice_line_amount(self):
+        items = [{
+            "supplier_offer_id": 101,
+            "package_specification_id": 20,
+            "product_id": 10,
+            "quantity": 5,
+            "unit_cost": "12.50",
+        }]
+
+        with self.assertRaisesRegex(ValueError, "explicit invoice_line_amount"):
+            self.service.prepare_purchase_items(items, supplier_id=1)
+
+    def test_explicit_invoice_amount_is_not_replaced_by_offer_price_or_legacy_subtotal(self):
+        items = [{
+            "quantity": 5,
+            "unit_cost": "12.50",
+            "invoice_line_amount": "137.456",
+        }]
+
+        self.assertEqual(
+            self.service.calculate_total(items), Decimal("137.46")
+        )
+
+    def test_calculate_total_rejects_non_finite_invoice_amount(self):
+        with self.assertRaisesRegex(ValueError, "finite and non-negative"):
+            self.service.calculate_total([{
+                "quantity": 1,
+                "unit_cost": "10.00",
+                "invoice_line_amount": "NaN",
+            }])
+
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPurchaseIdentitySnapshots(unittest.TestCase):
+    def setUp(self):
+        self.service = PurchaseService.__new__(PurchaseService)
+        self.service.db = MagicMock()
+
+    def test_product_without_variant_captures_only_product_identity(self):
+        product_cursor = MagicMock()
+        product_cursor.fetchone.return_value = ("SKU-1", "Product One")
+        self.service.db.execute.return_value = product_cursor
+
+        result = self.service._get_identity_snapshot_data(10)
+
+        self.assertEqual(
+            result,
+            {
+                "product_sku_snapshot": "SKU-1",
+                "product_name_snapshot": "Product One",
+            },
+        )
+        product_cursor.close.assert_called_once_with()
+
+    def test_variant_snapshot_captures_brand_and_complete_content_unit(self):
+        product_cursor = MagicMock()
+        product_cursor.fetchone.return_value = ("SKU-1", "Product One")
+        variant_cursor = MagicMock()
+        variant_cursor.fetchone.return_value = (
+            10, 3, "Large", "SKU-1-L", "123456", Decimal("500.0000"),
+            2, "Brand One", "Millilitre", "ml", "VOLUME",
+        )
+        self.service.db.execute.side_effect = [product_cursor, variant_cursor]
+
+        result = self.service._get_identity_snapshot_data(10, 7)
+
+        self.assertEqual(result["variant_id"], 7)
+        self.assertEqual(result["variant_name_snapshot"], "Large")
+        self.assertEqual(result["variant_brand_name_snapshot"], "Brand One")
+        self.assertEqual(result["variant_content_quantity_snapshot"], Decimal("500.0000"))
+        self.assertEqual(result["variant_content_unit_code_snapshot"], "ml")
+        self.assertEqual(result["variant_content_unit_type_snapshot"], "VOLUME")
+        product_cursor.close.assert_called_once_with()
+        variant_cursor.close.assert_called_once_with()
+
+    def test_variant_from_another_product_is_rejected(self):
+        product_cursor = MagicMock()
+        product_cursor.fetchone.return_value = ("SKU-1", "Product One")
+        variant_cursor = MagicMock()
+        variant_cursor.fetchone.return_value = (
+            99, 3, "Large", "SKU-99-L", None, None, None,
+            "Brand One", None, None, None,
+        )
+        self.service.db.execute.side_effect = [product_cursor, variant_cursor]
+
+        with self.assertRaisesRegex(ValueError, "does not belong"):
+            self.service._get_identity_snapshot_data(10, 7)
+
+    def test_incomplete_variant_content_pair_is_rejected(self):
+        product_cursor = MagicMock()
+        product_cursor.fetchone.return_value = ("SKU-1", "Product One")
+        variant_cursor = MagicMock()
+        variant_cursor.fetchone.return_value = (
+            10, 3, "Large", "SKU-1-L", None, Decimal("500.0000"), None,
+            "Brand One", None, None, None,
+        )
+        self.service.db.execute.side_effect = [product_cursor, variant_cursor]
+
+        with self.assertRaisesRegex(ValueError, "supplied together"):
+            self.service._get_identity_snapshot_data(10, 7)

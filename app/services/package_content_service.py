@@ -523,6 +523,7 @@ class PackageContentService:
                 pc.quantity,
                 pc.unit_id,
                 u.name AS unit_name,
+                u.code AS unit_code,
                 u.unit_type,
                 pc.package_form_id,
                 pf.name AS package_form_name,
@@ -540,6 +541,103 @@ class PackageContentService:
             """,
             (specification_id,),
         )
+
+    def get_package_snapshot_data(self, package_specification_id):
+        """Return a validated, flattened capture of a package definition.
+
+        Content nodes are emitted in deterministic depth-first order. Their
+        ``parent_index`` points to an earlier node in the returned list, so a
+        caller can persist parents before children. Ordering is explicitly
+        marked as CAPTURE; package-content IDs do not imply business ordering.
+        """
+        root_id = self._validate_id(
+            package_specification_id, "Package specification ID"
+        )
+
+        package_row = self._fetchone(
+            """
+            SELECT
+                ps.id,
+                ps.name,
+                ps.package_form_id,
+                pf.name AS package_form_name
+            FROM package_specifications AS ps
+            INNER JOIN package_forms AS pf
+                ON pf.id = ps.package_form_id
+            WHERE ps.id = %s
+            """,
+            (root_id,),
+        )
+        if package_row is None:
+            raise ValueError("Package specification does not exist.")
+
+        nodes = []
+
+        def capture_specification(specification_id, parent_index, stack):
+            if specification_id in stack:
+                raise ValueError("Nested package specification cycle detected.")
+
+            rows = self.list_contents(specification_id)
+            # Validate the complete parent graph before traversing from its
+            # roots. Otherwise a disconnected cycle could be silently omitted,
+            # while a root-reachable cycle could recurse until RecursionError.
+            self._assert_parent_graph_acyclic(rows)
+
+            by_parent = {}
+            row_ids = set()
+            for row in rows:
+                content_id = row[0]
+                parent_content_id = row[2]
+                if content_id in row_ids:
+                    raise ValueError("Duplicate package content ID detected.")
+                row_ids.add(content_id)
+                by_parent.setdefault(parent_content_id, []).append(row)
+
+            for row in rows:
+                if row[2] is not None and row[2] not in row_ids:
+                    raise ValueError("Package content has an unresolved parent.")
+
+            def capture_children(local_parent_id, snapshot_parent_index):
+                siblings = by_parent.get(local_parent_id, [])
+                for sequence_number, row in enumerate(siblings, start=1):
+                    node_index = len(nodes)
+                    nodes.append(
+                        {
+                            "parent_index": snapshot_parent_index,
+                            "source_package_content_id": row[0],
+                            "sequence_number": sequence_number,
+                            "quantity": row[3],
+                            "unit_id": row[4],
+                            "unit_name": row[5],
+                            "unit_code": row[6],
+                            "unit_type": row[7],
+                            "package_form_id": row[8],
+                            "package_form_name": row[9],
+                            "nested_package_specification_id": row[10],
+                            "nested_package_name": row[11],
+                            "ordering_source": "CAPTURE",
+                        }
+                    )
+                    capture_children(row[0], node_index)
+                    nested_id = row[10]
+                    if nested_id is not None:
+                        capture_specification(
+                            nested_id,
+                            node_index,
+                            stack | {specification_id},
+                        )
+
+            capture_children(None, parent_index)
+
+        capture_specification(root_id, None, set())
+
+        return {
+            "source_package_specification_id": package_row[0],
+            "package_name": package_row[1],
+            "package_form_id": package_row[2],
+            "package_form_name": package_row[3],
+            "content_nodes": nodes,
+        }
 
     def close(self):
         if self._owns_connection:

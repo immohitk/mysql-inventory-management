@@ -1,8 +1,8 @@
 # Purchase Domain Contract
 
-**Version:** 0.4.5.2  
-**Status:** Proposed domain contract  
-**Related design:** `docs/procurement-schema-design.md`  
+**Version:** 0.4.5.2
+**Status:** Proposed domain contract
+**Related design:** `docs/procurement-schema-design.md`
 **Related workflow:** `docs/package-conversion-workflow.md`
 
 ## 1. Purpose and Scope

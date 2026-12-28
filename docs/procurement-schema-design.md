@@ -1,7 +1,7 @@
 ﻿# Procurement Schema Design
 
-**Version:** 0.4.1  
-**Status:** Proposed design  
+**Version:** 0.4.1
+**Status:** Proposed design
 **Related schema:** `database/schema_v2.sql`
 
 ## 1. Purpose

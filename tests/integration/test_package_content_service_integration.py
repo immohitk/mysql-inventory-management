@@ -187,16 +187,15 @@ def test_direct_and_nested_package_content_crud(package_environment):
     assert direct[1] == specification_a["id"]
     assert Decimal(str(direct[3])) == Decimal("12")
     assert direct[4] == count_unit_id
-    assert direct[6] == "COUNT"
-    assert direct[7] == specification_a["package_form_id"]
-    assert direct[9] is None
+    assert direct[6].startswith("ITC_")
+    assert direct[7] == "COUNT"
+    assert direct[8] == specification_a["package_form_id"]
+    assert direct[10] is None
 
     nested = by_id[nested_id]
-    assert nested[7] is None
-    assert nested[9] == specification_b["id"]
-    assert nested[10] == f"IT Specification B {getattr(package_environment, 'token', '')}" or (
-        nested[10] is not None
-    )
+    assert nested[8] is None
+    assert nested[10] == specification_b["id"]
+    assert nested[11] is not None
 
     updated = service.update_content(
         content_id=direct_id,
@@ -211,7 +210,7 @@ def test_direct_and_nested_package_content_crud(package_environment):
     }
     assert Decimal(str(updated_contents[direct_id][3])) == Decimal("24")
     assert (
-        updated_contents[direct_id][7]
+        updated_contents[direct_id][8]
         == specification_b["package_form_id"]
     )
 

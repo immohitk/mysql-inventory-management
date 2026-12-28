@@ -632,3 +632,90 @@ def test_material_term_update_stales_previous_approval(offer_environment):
         (1, "APPROVED"),
         (2, "APPROVED"),
     ]
+
+
+def test_purchase_persists_supplier_offer_terms_version(offer_environment):
+    """Persist the approved offer version in the purchase-line snapshot."""
+    from app.services.purchase_service import PurchaseService
+    from database.supplier_offer_approval import (
+        SupplierOfferEvidence,
+        SupplierOfferReview,
+    )
+    from database.supplier_offer_review_service import save_review
+
+    created = offer_environment["created"]
+    database = os.environ["INVENTORY_TEST_DATABASE"]
+
+    offer_id = offer_environment["service"].create_offer(
+        supplier_id=created["supplier_id"],
+        product_id=created["product_id"],
+        package_specification_id=created["package_specification_id"],
+        minimum_order_quantity=Decimal("1.0000"),
+        purchase_price=Decimal("10.00"),
+    )
+    created["offer_ids"].append(offer_id)
+
+    review = SupplierOfferReview(
+        evidence=SupplierOfferEvidence(
+            package_evidence="Verified package specification",
+            price_evidence="Verified supplier quotation",
+            moq_evidence="Verified minimum order quantity",
+        ),
+        decision="APPROVED",
+        reviewer="Integration Test",
+        review_notes="Terms version 1 approved for purchase.",
+    )
+    save_review(database, offer_id, review)
+
+    class RollbackOnlyDatabaseAdapter(DatabaseAdapter):
+        """Keep purchase writes uncommitted for verification and rollback."""
+
+        def commit(self):
+            pass
+
+    connection = connect_test_database()
+    connection.commit()  # Close the read-only preflight transaction.
+    db = RollbackOnlyDatabaseAdapter(connection)
+
+    try:
+        service = PurchaseService(db)
+
+        purchase_id = service.save_purchase(
+            supplier_id=created["supplier_id"],
+            purchase_date="2026-12-15",
+            items=[
+                {
+                    "product_id": created["product_id"],
+                    "quantity": 1,
+                    "unit_cost": Decimal("10.00"),
+                    "supplier_offer_id": offer_id,
+                    "package_specification_id": (
+                        created["package_specification_id"]
+                    ),
+                    "invoice_line_amount": Decimal("10.00"),
+                }
+            ],
+        )
+
+        cursor = db.execute(
+            """
+            SELECT snapshot.offer_terms_version_snapshot
+            FROM purchase_item_offer_snapshots AS snapshot
+            INNER JOIN purchase_items AS item
+                ON item.id = snapshot.purchase_item_id
+            WHERE item.purchase_id = %s
+              AND snapshot.source_supplier_offer_id = %s
+            """,
+            (purchase_id, offer_id),
+        )
+
+        try:
+            rows = cursor.fetchall()
+        finally:
+            cursor.close()
+
+        assert rows == [(1,)]
+
+    finally:
+        db.rollback()
+        db.close()

@@ -6,7 +6,7 @@ The repository contains a Tkinter-based GUI, application services, database/repo
 
 ## Current Development Status
 
-The current documentation focus is **v0.4.4.7 — Package and Unit Conversion Workflow Documentation**.
+The current development focus is **v0.4.5.5 — Historical Snapshot Persistence**.
 
 The repository includes:
 
@@ -17,9 +17,9 @@ The repository includes:
 - Supplier-offer lifecycle and review persistence.
 - Database migration and validation safeguards.
 
-The current milestone documents the implemented package and unit workflows, their verification evidence, and their known limitations. Documentation completion does not imply that future purchase snapshot integration or stock-movement history has been implemented.
+The purchase snapshot implementation preserves supplier, offer, product/variant, package, financial, receipt, discrepancy, condition, actual-content and conversion facts in dedicated snapshot storage and inline purchase identity fields. Historical repository reads avoid mutable master-data joins. Migrations 013 and 014 add append-only protections for dedicated and inline snapshot facts. **Status: source implementation complete; isolated MySQL migration verification remains pending.**
 
-The procurement schema redesign is being developed incrementally. Proposed designs, requirements, and roadmap entries describe plans or intended behavior unless confirmed by implementation and tests.
+**Verification boundary:** the automated suite passes in the current working environment, but MySQL integration tests are skipped without the explicitly configured isolated test database. Migration and trigger DDL must still be executed and verified against that isolated MySQL test database before the milestone is marked fully accepted. Atomic purchase transaction orchestration and broader service integration remain later v0.4.5 stages.
 
 ## Technology Stack
 

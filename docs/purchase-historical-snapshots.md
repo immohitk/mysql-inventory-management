@@ -1,7 +1,7 @@
 # Purchase Historical Snapshots
 
 **Version:** 0.4.5.5
-**Status:** Proposed persistence specification
+**Status:** Implemented in source; pending isolated MySQL migration verification
 **Related documents:**
 
 - `docs/purchase-domain-contract.md`
@@ -1013,3 +1013,42 @@ Completion requires:
 6. Verification against the v0.4.5.5 roadmap acceptance criteria.
 
 Atomic purchase transaction coordination and broader service integration remain assigned to v0.4.5.6 and v0.4.5.7 respectively.
+
+## 22. Implemented Persistence and Immutability Notes
+
+The current implementation stores purchase-time supplier identity and currency on
+`purchases`, and stores selected offer/package identity, product/variant identity,
+ordered package count, invoice line amount and price basis on `purchase_items`.
+Dedicated snapshot tables preserve selected offer terms, package-definition
+versions and nested content, financial components and allocations, receipt and
+discrepancy revisions, condition classifications, actual measured contents, and
+conversion chains with ordered steps.
+
+`PurchaseRepository.get_purchase_historical_snapshot()` reads these persisted
+facts grouped by snapshot role. It intentionally avoids joins to mutable product,
+supplier, supplier-offer, package-specification, unit and variant master tables.
+The repository currently returns grouped raw database rows; callers are
+responsible for interpreting the documented column order.
+
+Migration 013 makes the twelve dedicated snapshot tables append-only by
+rejecting `UPDATE` and `DELETE`. Migration 014 protects inline purchase header
+and line snapshot fields after their initial `LEGACY` to `PACKAGE_AWARE`
+capture, prevents deletion of package-aware purchase headers and lines, and
+rejects insertion of allocations against line-level financial components. The selected package snapshot version may be linked once after the
+package snapshot graph has been inserted. Operational purchase fields such as
+status and total amount remain updateable. Migration 014 also rejects financial
+allocation rows whose parent component is not header-level.
+
+The service writes all inline purchase-item identity fields in one initial
+update. It then inserts the package snapshot graph and links its version; it does
+not issue a second update to the captured product/variant identity fields.
+Financial snapshot persistence validates precision and allocation reconciliation
+before issuing writes and leaves transaction commit/rollback to its caller.
+
+Verification to date includes automated unit, repository, SQL-structure and
+migration-runner tests. The local environment used for this implementation does
+not provide a running MySQL server/client, so the trigger DDL and full migration
+chain have not been executed against MySQL in this session. The isolated MySQL
+integration tests remain skipped unless the project's explicitly configured
+test database is available. Do not treat mocked or SQL-structure tests as live
+MySQL integration evidence.

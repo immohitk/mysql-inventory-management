@@ -20,6 +20,42 @@ REQUIRED_MIGRATIONS = {
     "009_purchase_commercial_snapshots.sql",
     "010_purchase_receipt_and_conversion_snapshots.sql",
     "011_supplier_offer_review_history.sql",
+    "012_purchase_offer_terms_version_snapshot.sql",
+    "013_purchase_snapshot_immutability.sql",
+    "014_purchase_inline_snapshot_immutability.sql",
+}
+
+
+REQUIRED_TRIGGERS = {
+    "trg_pi_offer_snapshots_no_update",
+    "trg_pi_offer_snapshots_no_delete",
+    "trg_pi_package_snapshots_no_update",
+    "trg_pi_package_snapshots_no_delete",
+    "trg_pi_package_content_snapshots_no_update",
+    "trg_pi_package_content_snapshots_no_delete",
+    "trg_pf_components_no_update",
+    "trg_pf_components_no_delete",
+    "trg_pf_component_allocations_no_update",
+    "trg_pf_component_allocations_no_delete",
+    "trg_pi_receipt_snapshots_no_update",
+    "trg_pi_receipt_snapshots_no_delete",
+    "trg_pi_delivery_discrepancy_snapshots_no_update",
+    "trg_pi_delivery_discrepancy_snapshots_no_delete",
+    "trg_pi_condition_classification_snapshots_no_update",
+    "trg_pi_condition_classification_snapshots_no_delete",
+    "trg_pi_condition_snapshots_no_update",
+    "trg_pi_condition_snapshots_no_delete",
+    "trg_pi_content_snapshots_no_update",
+    "trg_pi_content_snapshots_no_delete",
+    "trg_pi_conversion_chains_no_update",
+    "trg_pi_conversion_chains_no_delete",
+    "trg_pi_conversion_snapshots_no_update",
+    "trg_pi_conversion_snapshots_no_delete",
+    "trg_purchases_inline_snapshot_immutable",
+    "trg_purchase_items_inline_snapshot_immutable",
+    "trg_purchases_inline_snapshot_no_delete",
+    "trg_purchase_items_inline_snapshot_no_delete",
+    "trg_purchase_financial_allocations_header_only",
 }
 
 
@@ -154,6 +190,26 @@ def _validate_required_schema(cursor):
 
 
 
+
+def _validate_required_triggers(cursor):
+    """Fail if purchase snapshot immutability triggers are missing."""
+    cursor.execute(
+        """
+        SELECT TRIGGER_NAME
+        FROM INFORMATION_SCHEMA.TRIGGERS
+        WHERE TRIGGER_SCHEMA = DATABASE()
+        """
+    )
+    existing_triggers = {row[0] for row in cursor.fetchall()}
+    missing_triggers = REQUIRED_TRIGGERS - existing_triggers
+
+    if missing_triggers:
+        raise RuntimeError(
+            "Required snapshot triggers are missing: "
+            + ", ".join(sorted(missing_triggers))
+        )
+
+
 def connect_test_database():
     """Connect only to an explicitly approved integration-test database."""
     if os.environ.get("RUN_MYSQL_INTEGRATION_TESTS") != "1":
@@ -249,6 +305,7 @@ def connect_test_database():
                 )
 
             _validate_required_schema(cursor)
+            _validate_required_triggers(cursor)
         finally:
             cursor.close()
 

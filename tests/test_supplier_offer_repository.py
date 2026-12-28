@@ -24,6 +24,22 @@ class TestSupplierOfferRepository(unittest.TestCase):
         self.assertEqual(params, (7,))
         self.cursor.close.assert_called_once()
 
+    def test_get_by_id_selects_current_terms_version_for_snapshots(self):
+        self.repository.get_by_id(7)
+
+        query = self.db.execute.call_args.args[0]
+        self.assertIn("terms_version", query)
+        self.assertIn("updated_at, terms_version", query)
+
+    def test_get_by_id_for_update_selects_current_terms_version(self):
+        self.repository.get_by_id_for_update(7)
+
+        query, params = self.db.execute.call_args.args
+        self.assertIn("terms_version", query)
+        self.assertIn("FOR UPDATE", query)
+        self.assertEqual(params, (7,))
+        self.cursor.close.assert_called_once()
+
     def test_get_by_id_returns_none_when_missing(self):
         self.cursor.fetchone.return_value = None
 
