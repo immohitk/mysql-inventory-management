@@ -5,6 +5,7 @@ import os
 import uuid
 from decimal import Decimal
 
+import mysql.connector
 import pytest
 
 from app.services.supplier_offer_service import SupplierOfferService
@@ -719,3 +720,229 @@ def test_purchase_persists_supplier_offer_terms_version(offer_environment):
     finally:
         db.rollback()
         db.close()
+
+
+@pytest.fixture
+
+def package_aware_purchase(offer_environment):
+    """Create a rollback-only package-aware purchase with captured snapshots."""
+    from app.services.purchase_service import PurchaseService
+    from database.supplier_offer_approval import (
+        SupplierOfferEvidence,
+        SupplierOfferReview,
+    )
+    from database.supplier_offer_review_service import save_review
+
+    created = offer_environment["created"]
+    database = os.environ["INVENTORY_TEST_DATABASE"]
+
+    # Ensure the package graph contains a content snapshot as well as its root.
+    package_db = offer_environment["db"]
+    content_cursor = package_db.execute(
+        """
+        INSERT INTO package_contents (
+            package_specification_id, quantity, unit_id
+        )
+        VALUES (%s, %s, %s)
+        """,
+        (
+            created["package_specification_id"],
+            Decimal("2.0000"),
+            created["unit_id"],
+        ),
+    )
+    content_cursor.close()
+    package_db.commit()
+
+    offer_id = offer_environment["service"].create_offer(
+        supplier_id=created["supplier_id"],
+        product_id=created["product_id"],
+        package_specification_id=created["package_specification_id"],
+        minimum_order_quantity=Decimal("1.0000"),
+        purchase_price=Decimal("10.00"),
+    )
+    created["offer_ids"].append(offer_id)
+
+    review = SupplierOfferReview(
+        evidence=SupplierOfferEvidence(
+            package_evidence="Verified package specification",
+            price_evidence="Verified supplier quotation",
+            moq_evidence="Verified minimum order quantity",
+        ),
+        decision="APPROVED",
+        reviewer="Integration Test",
+        review_notes="Approved for snapshot immutability verification.",
+    )
+    save_review(database, offer_id, review)
+
+    class RollbackOnlyDatabaseAdapter(DatabaseAdapter):
+        """Keep purchase and snapshot writes uncommitted for rollback."""
+
+        def commit(self):
+            pass
+
+    connection = connect_test_database()
+    connection.commit()  # Close the read-only preflight transaction.
+    db = RollbackOnlyDatabaseAdapter(connection)
+
+    try:
+        service = PurchaseService(db)
+        purchase_id = service.save_purchase(
+            supplier_id=created["supplier_id"],
+            purchase_date="2026-12-15",
+            items=[
+                {
+                    "product_id": created["product_id"],
+                    "quantity": 1,
+                    "unit_cost": Decimal("10.00"),
+                    "supplier_offer_id": offer_id,
+                    "package_specification_id": (
+                        created["package_specification_id"]
+                    ),
+                    "invoice_line_amount": Decimal("10.00"),
+                }
+            ],
+        )
+
+        cursor = db.execute(
+            "SELECT id FROM purchase_items WHERE purchase_id = %s",
+            (purchase_id,),
+        )
+        try:
+            item_row = cursor.fetchone()
+        finally:
+            cursor.close()
+
+        assert item_row is not None
+        yield {
+            "db": db,
+            "purchase_id": purchase_id,
+            "purchase_item_id": item_row[0],
+        }
+    finally:
+        db.rollback()
+        db.close()
+
+
+def _snapshot_row_id(db, table, purchase_item_id):
+    """Return the fixture-owned snapshot row ID for a known snapshot table."""
+    allowed_tables = {
+        "purchase_item_offer_snapshots",
+        "purchase_item_package_snapshots",
+        "purchase_item_package_content_snapshots",
+    }
+    if table not in allowed_tables:
+        raise ValueError("Unsupported snapshot table.")
+
+    if table == "purchase_item_package_content_snapshots":
+        query = """
+            SELECT content.id
+            FROM purchase_item_package_content_snapshots AS content
+            INNER JOIN purchase_item_package_snapshots AS package
+                ON package.id = content.package_snapshot_id
+            WHERE package.purchase_item_id = %s
+            ORDER BY content.id
+            LIMIT 1
+        """
+    else:
+        query = f"SELECT id FROM {table} WHERE purchase_item_id = %s LIMIT 1"
+
+    cursor = db.execute(query, (purchase_item_id,))
+    try:
+        row = cursor.fetchone()
+    finally:
+        cursor.close()
+    assert row is not None, f"Expected a captured row in {table}."
+    return row[0]
+
+
+def _assert_snapshot_trigger_rejects(db, query, params):
+    with pytest.raises(mysql.connector.Error) as error:
+        cursor = db.execute(query, params)
+        cursor.close()
+    assert error.value.errno == 1644
+
+
+def test_purchase_snapshot_rows_reject_update_and_delete(
+    package_aware_purchase,
+):
+    """Migrations 013 triggers reject in-place edits and deletion in MySQL."""
+    db = package_aware_purchase["db"]
+    item_id = package_aware_purchase["purchase_item_id"]
+
+    offer_snapshot_id = _snapshot_row_id(
+        db, "purchase_item_offer_snapshots", item_id
+    )
+    package_snapshot_id = _snapshot_row_id(
+        db, "purchase_item_package_snapshots", item_id
+    )
+    content_snapshot_id = _snapshot_row_id(
+        db, "purchase_item_package_content_snapshots", item_id
+    )
+
+    protected_rows = (
+        (
+            "UPDATE purchase_item_offer_snapshots "
+            "SET offer_price_snapshot = %s WHERE id = %s",
+            (Decimal("11.00"), offer_snapshot_id),
+            "DELETE FROM purchase_item_offer_snapshots WHERE id = %s",
+            (offer_snapshot_id,),
+        ),
+        (
+            "UPDATE purchase_item_package_snapshots "
+            "SET package_name_snapshot = %s WHERE id = %s",
+            ("Tampered package", package_snapshot_id),
+            "DELETE FROM purchase_item_package_snapshots WHERE id = %s",
+            (package_snapshot_id,),
+        ),
+        (
+            "UPDATE purchase_item_package_content_snapshots "
+            "SET quantity = %s WHERE id = %s",
+            (Decimal("9.0000"), content_snapshot_id),
+            "DELETE FROM purchase_item_package_content_snapshots WHERE id = %s",
+            (content_snapshot_id,),
+        ),
+    )
+
+    for update_sql, update_params, delete_sql, delete_params in protected_rows:
+        _assert_snapshot_trigger_rejects(db, update_sql, update_params)
+        _assert_snapshot_trigger_rejects(db, delete_sql, delete_params)
+
+
+def test_inline_purchase_snapshots_are_immutable_but_status_is_mutable(
+    package_aware_purchase,
+):
+    """Migration 014 protects captured facts while retaining workflow updates."""
+    db = package_aware_purchase["db"]
+    purchase_id = package_aware_purchase["purchase_id"]
+    item_id = package_aware_purchase["purchase_item_id"]
+
+    cursor = db.execute(
+        "UPDATE purchases SET status = %s WHERE id = %s",
+        ("REVIEWED", purchase_id),
+    )
+    try:
+        assert cursor.rowcount == 1
+    finally:
+        cursor.close()
+
+    _assert_snapshot_trigger_rejects(
+        db,
+        "UPDATE purchases SET total_amount = total_amount + %s WHERE id = %s",
+        (Decimal("1.00"), purchase_id),
+    )
+    _assert_snapshot_trigger_rejects(
+        db,
+        "UPDATE purchase_items SET quantity = quantity + %s WHERE id = %s",
+        (1, item_id),
+    )
+    _assert_snapshot_trigger_rejects(
+        db,
+        "DELETE FROM purchase_items WHERE id = %s",
+        (item_id,),
+    )
+    _assert_snapshot_trigger_rejects(
+        db,
+        "DELETE FROM purchases WHERE id = %s",
+        (purchase_id,),
+    )
