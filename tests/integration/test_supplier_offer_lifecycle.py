@@ -722,6 +722,125 @@ def test_purchase_persists_supplier_offer_terms_version(offer_environment):
         db.close()
 
 
+def test_purchase_failure_rolls_back_header_and_items(offer_environment):
+    """A post-snapshot failure must roll back the complete purchase."""
+    from app.services.purchase_service import PurchaseService
+    from database.supplier_offer_approval import (
+        SupplierOfferEvidence,
+        SupplierOfferReview,
+    )
+    from database.supplier_offer_review_service import save_review
+
+    created = offer_environment["created"]
+    database = os.environ["INVENTORY_TEST_DATABASE"]
+
+    offer_id = offer_environment["service"].create_offer(
+        supplier_id=created["supplier_id"],
+        product_id=created["product_id"],
+        package_specification_id=created["package_specification_id"],
+        minimum_order_quantity=Decimal("1.0000"),
+        purchase_price=Decimal("10.00"),
+    )
+    created["offer_ids"].append(offer_id)
+
+    review = SupplierOfferReview(
+        evidence=SupplierOfferEvidence(
+            package_evidence="Verified package specification",
+            price_evidence="Verified supplier quotation",
+            moq_evidence="Verified minimum order quantity",
+        ),
+        decision="APPROVED",
+        reviewer="Integration Test",
+        review_notes="Approved for atomic rollback test.",
+    )
+    save_review(database, offer_id, review)
+
+    connection = connect_test_database()
+    connection.commit()
+    db = DatabaseAdapter(connection)
+
+    captured = {"purchase_id": None}
+
+    try:
+        service = PurchaseService(db)
+
+        original_create_purchase = service.repository.create_purchase
+
+        def capture_purchase_id(**kwargs):
+            purchase_id = original_create_purchase(**kwargs)
+            captured["purchase_id"] = purchase_id
+            return purchase_id
+
+        service.repository.create_purchase = capture_purchase_id
+
+        original_offer_snapshot = (
+            service.repository.create_purchase_item_offer_snapshot
+        )
+
+        def fail_after_offer_snapshot(**kwargs):
+            original_offer_snapshot(**kwargs)
+            raise RuntimeError("Injected post-snapshot failure")
+
+        service.repository.create_purchase_item_offer_snapshot = (
+            fail_after_offer_snapshot
+        )
+
+        with pytest.raises(
+            RuntimeError,
+            match="Injected post-snapshot failure",
+        ):
+            service.save_purchase(
+                supplier_id=created["supplier_id"],
+                purchase_date="2026-12-15",
+                items=[
+                    {
+                        "product_id": created["product_id"],
+                        "quantity": 1,
+                        "unit_cost": Decimal("10.00"),
+                        "supplier_offer_id": offer_id,
+                        "package_specification_id": (
+                            created["package_specification_id"]
+                        ),
+                        "invoice_line_amount": Decimal("10.00"),
+                    }
+                ],
+            )
+
+        purchase_id = captured["purchase_id"]
+        assert purchase_id is not None
+
+    finally:
+        db.close()
+
+    # Verify from a separate connection, not the failed transaction.
+    verification_connection = connect_test_database()
+
+    try:
+        verification_connection.commit()
+        cursor = verification_connection.cursor()
+
+        try:
+            cursor.execute(
+                """
+                SELECT
+                    (SELECT COUNT(*)
+                     FROM purchases
+                     WHERE id = %s),
+                    (SELECT COUNT(*)
+                     FROM purchase_items
+                     WHERE purchase_id = %s)
+                """,
+                (purchase_id, purchase_id),
+            )
+            counts = cursor.fetchone()
+        finally:
+            cursor.close()
+    finally:
+        verification_connection.close()
+
+    assert counts == (0, 0)
+
+
 @pytest.fixture
 
 def package_aware_purchase(offer_environment):
