@@ -722,6 +722,115 @@ def test_purchase_persists_supplier_offer_terms_version(offer_environment):
         db.close()
 
 
+def test_purchase_preserves_historical_offer_terms_after_price_change(
+    offer_environment,
+):
+    """A later offer revision must not alter an existing purchase snapshot."""
+    from app.services.purchase_service import PurchaseService
+    from database.supplier_offer_approval import (
+        SupplierOfferEvidence,
+        SupplierOfferReview,
+    )
+    from database.supplier_offer_review_service import save_review
+
+    created = offer_environment["created"]
+    database = os.environ["INVENTORY_TEST_DATABASE"]
+
+    offer_id = offer_environment["service"].create_offer(
+        supplier_id=created["supplier_id"],
+        product_id=created["product_id"],
+        package_specification_id=created["package_specification_id"],
+        minimum_order_quantity=Decimal("1.0000"),
+        purchase_price=Decimal("10.00"),
+    )
+    created["offer_ids"].append(offer_id)
+
+    initial_review = SupplierOfferReview(
+        evidence=SupplierOfferEvidence(
+            package_evidence="Verified package specification",
+            price_evidence="Verified original supplier quotation",
+            moq_evidence="Verified original minimum order quantity",
+        ),
+        decision="APPROVED",
+        reviewer="Integration Test",
+        review_notes="Original terms approved.",
+    )
+    save_review(database, offer_id, initial_review)
+
+    class RollbackOnlyDatabaseAdapter(DatabaseAdapter):
+        """Keep purchase writes uncommitted for snapshot verification."""
+
+        def commit(self):
+            pass
+
+    connection = connect_test_database()
+    connection.commit()
+    db = RollbackOnlyDatabaseAdapter(connection)
+
+    try:
+        service = PurchaseService(db)
+        purchase_id = service.save_purchase(
+            supplier_id=created["supplier_id"],
+            purchase_date="2026-12-15",
+            items=[
+                {
+                    "product_id": created["product_id"],
+                    "quantity": 1,
+                    "unit_cost": Decimal("10.00"),
+                    "supplier_offer_id": offer_id,
+                    "package_specification_id": (
+                        created["package_specification_id"]
+                    ),
+                    "invoice_line_amount": Decimal("10.00"),
+                }
+            ],
+        )
+
+        # Change both material commercial terms. The original approval
+        # becomes stale and the offer advances to terms version 2.
+        SupplierOfferService(db).update_offer(
+            offer_id=offer_id,
+            supplier_id=created["supplier_id"],
+            product_id=created["product_id"],
+            package_specification_id=created["package_specification_id"],
+            minimum_order_quantity=Decimal("2.0000"),
+            purchase_price=Decimal("12.50"),
+            is_active=True,
+        )
+
+        cursor = db.execute(
+            """
+            SELECT
+                snapshot.offer_terms_version_snapshot,
+                snapshot.offer_price_snapshot,
+                snapshot.offer_moq_snapshot,
+                snapshot.offer_price_basis_snapshot
+            FROM purchase_item_offer_snapshots AS snapshot
+            INNER JOIN purchase_items AS item
+                ON item.id = snapshot.purchase_item_id
+            WHERE item.purchase_id = %s
+              AND snapshot.source_supplier_offer_id = %s
+            """,
+            (purchase_id, offer_id),
+        )
+        try:
+            rows = cursor.fetchall()
+        finally:
+            cursor.close()
+
+        assert len(rows) == 1
+        version, price, moq, price_basis = rows[0]
+
+        assert version == 1
+        assert Decimal(str(price)) == Decimal("10.00")
+        assert Decimal(str(moq)) == Decimal("1.0000")
+        assert price_basis == "PACKAGE_SPECIFICATION"
+
+    finally:
+        db.rollback()
+        db.close()
+
+
 def test_purchase_failure_rolls_back_header_and_items(offer_environment):
     """A post-snapshot failure must roll back the complete purchase."""
     from app.services.purchase_service import PurchaseService
