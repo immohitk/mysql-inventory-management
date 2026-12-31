@@ -29,6 +29,7 @@ def make_frame():
     frame.suppliers = [(7, "Supplier A"), (8, "Supplier B")]
     frame.offers = [sample_offer()]
     frame.service = MagicMock()
+    frame._show_package_quantity_dialog = MagicMock(return_value=3)
     frame.service.calculate_item_subtotal.return_value = Decimal("73.50")
     frame.service.calculate_total.return_value = Decimal("73.50")
     frame.service.supplier_offers.get_approved_active_offers_by_supplier.return_value = [
@@ -39,7 +40,7 @@ def make_frame():
     frame.product_combo.current.return_value = 0
     frame.supplier_combo.current.return_value = 0
     frame.quantity_var = MagicMock()
-    frame.quantity_var.get.return_value = "3"
+    frame.quantity_var.get.return_value = ""
     frame.unit_cost_var = MagicMock()
     frame.items_tree = MagicMock()
     frame.total_label = MagicMock()
@@ -115,9 +116,86 @@ def test_add_item_carries_supplier_offer_and_package_identity_and_locks_supplier
     assert frame.items[0]["supplier_offer_id"] == 91
     assert frame.items[0]["package_specification_id"] == 31
     assert frame.items[0]["unit_cost"] == Decimal("24.50")
+    frame._show_package_quantity_dialog.assert_called_once_with(
+        31, "Carton of 6", Decimal("2.0000")
+    )
+    assert frame.quantity_var.set.call_args_list == [
+        (("3",),),
+        (("",),),
+    ]
     frame.supplier_combo.configure.assert_called_once_with(state="disabled")
     frame.items_tree.insert.assert_called_once()
 
+
+
+
+def test_add_item_reuses_confirmed_quantity_without_reopening_dialog():
+    frame = make_frame()
+    frame.quantity_var.get.return_value = "5"
+
+    frame.add_item()
+
+    assert frame.items[0]["quantity"] == 5
+    frame._show_package_quantity_dialog.assert_not_called()
+
+
+def test_product_selection_clears_quantity_confirmed_for_previous_offer():
+    frame = make_frame()
+    frame.quantity_var.get.return_value = "4"
+
+    frame._on_product_selected()
+
+    frame.quantity_var.set.assert_called_once_with("")
+
+def test_add_item_cancelled_package_dialog_does_not_add_or_lock_supplier():
+    frame = make_frame()
+    frame._show_package_quantity_dialog.return_value = None
+
+    frame.add_item()
+
+    assert frame.items == []
+    frame.supplier_combo.configure.assert_not_called()
+    frame.items_tree.insert.assert_not_called()
+    frame.service.calculate_item_subtotal.assert_not_called()
+
+
+def test_add_item_rejects_quantity_below_supplier_minimum():
+    frame = make_frame()
+    frame._show_package_quantity_dialog.return_value = 1
+
+    with patch("app.gui.purchases.messagebox.showerror") as showerror:
+        frame.add_item()
+
+    assert frame.items == []
+    frame.supplier_combo.configure.assert_not_called()
+    showerror.assert_called_once_with(
+        "Invalid Item",
+        "Purchase quantity is below the supplier offer minimum order quantity.",
+    )
+
+
+def test_package_content_node_formatter_preserves_saved_unit_or_package_label():
+    assert PurchaseFrame._format_package_content_node(
+        {"quantity": Decimal("6.0000"), "unit_name": "Pieces"}
+    ) == "6 Pieces"
+    assert PurchaseFrame._format_package_content_node(
+        {"quantity": Decimal("2.0000"), "nested_package_name": "Inner Box"}
+    ) == "2 × Inner Box"
+    assert PurchaseFrame._format_package_content_node(
+        {"quantity": Decimal("1.0000"), "package_form_name": "Carton"}
+    ) == "1 × Carton"
+
+
+def test_review_package_quantity_uses_selected_offer_package_specification():
+    frame = make_frame()
+    frame._show_package_quantity_dialog.return_value = 4
+
+    frame.review_package_quantity()
+
+    frame._show_package_quantity_dialog.assert_called_once_with(
+        31, "Carton of 6", Decimal("2.0000")
+    )
+    frame.quantity_var.set.assert_called_once_with("4")
 
 def test_add_item_without_supplier_does_not_add_line_or_lock_supplier():
     frame = make_frame()

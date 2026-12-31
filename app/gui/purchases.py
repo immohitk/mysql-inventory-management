@@ -140,17 +140,27 @@ class PurchaseFrame(ttk.Frame):
 
         self.quantity_var = tk.StringVar()
 
-        ttk.Entry(
-            form,
-            textvariable=self.quantity_var,
-            width=20,
-        ).grid(
+        quantity_frame = ttk.Frame(form)
+        quantity_frame.grid(
             row=3,
             column=1,
             padx=5,
             pady=5,
             sticky="w",
         )
+
+        ttk.Entry(
+            quantity_frame,
+            textvariable=self.quantity_var,
+            width=12,
+            state="readonly",
+        ).pack(side="left", padx=(0, 6))
+
+        ttk.Button(
+            quantity_frame,
+            text="Review Package...",
+            command=self.review_package_quantity,
+        ).pack(side="left")
 
         ttk.Label(
             form,
@@ -476,6 +486,7 @@ class PurchaseFrame(ttk.Frame):
         self.offers = []
         self.product_combo["values"] = []
         self.product_combo.set("Select Offer")
+        self.quantity_var.set("")
         self.unit_cost_var.set("")
         if hasattr(self, "offer_status_label"):
             self.offer_status_label.config(
@@ -525,6 +536,7 @@ class PurchaseFrame(ttk.Frame):
 
         self.product_combo["values"] = offer_values
         self.product_combo.set("Select Offer")
+        self.quantity_var.set("")
         self.unit_cost_var.set("")
 
         if self.offers:
@@ -742,6 +754,7 @@ class PurchaseFrame(ttk.Frame):
 
         offer = self.offers[selected_index]
         purchase_price = offer[5]
+        self.quantity_var.set("")
         self.unit_cost_var.set(
             f"{Decimal(str(purchase_price)):.2f}"
         )
@@ -772,6 +785,199 @@ class PurchaseFrame(ttk.Frame):
 
         return self.offers[selected_index]
 
+    @staticmethod
+    def _format_package_content_node(node):
+        """Format one saved package-content node without deriving conversions."""
+        quantity = Decimal(str(node["quantity"]))
+        quantity_text = format(quantity.normalize(), "f")
+
+        if node.get("nested_package_name"):
+            description = node["nested_package_name"]
+            return f"{quantity_text} × {description}"
+
+        if node.get("package_form_name"):
+            description = node["package_form_name"]
+            return f"{quantity_text} × {description}"
+
+        unit_name = node.get("unit_name")
+        if unit_name:
+            return f"{quantity_text} {unit_name}"
+
+        return f"{quantity_text} (unit/package form unspecified)"
+
+    def _show_package_quantity_dialog(
+        self, package_specification_id, package_name, minimum_order_quantity
+    ):
+        """Review the saved package definition and confirm ordered packages."""
+        snapshot = self.service.package_contents.get_package_snapshot_data(
+            package_specification_id
+        )
+        if not isinstance(snapshot, dict):
+            raise ValueError("The saved package definition is unavailable.")
+
+        nodes = snapshot.get("content_nodes")
+        if not isinstance(nodes, list):
+            raise ValueError("The saved package definition is invalid.")
+
+        prepared_nodes = []
+        node_depths = {}
+        for index, node in enumerate(nodes):
+            if not isinstance(node, dict):
+                raise ValueError("The saved package definition contains an invalid node.")
+            parent_index = node.get("parent_index")
+            if parent_index is not None and (
+                not isinstance(parent_index, int)
+                or isinstance(parent_index, bool)
+                or parent_index not in node_depths
+            ):
+                raise ValueError("The saved package definition has an invalid hierarchy.")
+            depth = 0 if parent_index is None else node_depths[parent_index] + 1
+            node_depths[index] = depth
+            prepared_nodes.append(
+                (parent_index, depth, self._format_package_content_node(node), node)
+            )
+
+        popup = tk.Toplevel(self)
+        popup.title(f"Package Quantity - {package_name}")
+        popup.geometry("620x460")
+        popup.transient(self.winfo_toplevel())
+        popup.grab_set()
+        popup.resizable(True, True)
+
+        ttk.Label(
+            popup,
+            text=(
+                f"Package: {snapshot.get('package_name') or package_name}"
+                + (
+                    f" ({snapshot['package_form_name']})"
+                    if snapshot.get("package_form_name") else ""
+                )
+            ),
+            font=("Arial", 12, "bold"),
+        ).pack(anchor="w", padx=12, pady=(12, 4))
+        ttk.Label(
+            popup,
+            text=(
+                "Review the saved contents below. The quantity is the number "
+                "of complete packages ordered; contents are not edited here."
+            ),
+            wraplength=580,
+        ).pack(anchor="w", padx=12, pady=(0, 8))
+
+        contents_frame = ttk.Frame(popup)
+        contents_frame.pack(fill="both", expand=True, padx=12, pady=5)
+        contents_tree = ttk.Treeview(
+            contents_frame,
+            columns=("content",),
+            show="tree headings",
+            height=12,
+        )
+        contents_tree.heading("#0", text="Package Structure")
+        contents_tree.heading("content", text="Contents")
+        contents_tree.column("#0", width=170, stretch=False)
+        contents_tree.column("content", width=390, stretch=True)
+        scrollbar = ttk.Scrollbar(
+            contents_frame,
+            orient="vertical",
+            command=contents_tree.yview,
+        )
+        contents_tree.configure(yscrollcommand=scrollbar.set)
+        contents_tree.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+
+        node_items = {}
+        for index, (parent_index, depth, description, node) in enumerate(
+            prepared_nodes
+        ):
+            parent_item = node_items.get(parent_index, "")
+            sequence_number = node.get("sequence_number", index + 1)
+            item_id = contents_tree.insert(
+                parent_item,
+                "end",
+                text=f"Item {sequence_number}",
+                values=(description,),
+                open=True,
+            )
+            node_items[index] = item_id
+
+        if not nodes:
+            contents_tree.insert(
+                "", "end", text="Package", values=("No contents defined",)
+            )
+
+        minimum_text = format(Decimal(str(minimum_order_quantity)).normalize(), "f")
+        quantity_var = tk.StringVar()
+        quantity_frame = ttk.Frame(popup)
+        quantity_frame.pack(fill="x", padx=12, pady=(8, 4))
+        ttk.Label(
+            quantity_frame,
+            text=f"Packages to order (minimum {minimum_text}):",
+        ).pack(side="left")
+        quantity_entry = ttk.Entry(
+            quantity_frame, textvariable=quantity_var, width=12
+        )
+        quantity_entry.pack(side="left", padx=8)
+        quantity_entry.focus_set()
+
+        result = {"quantity": None}
+
+        def confirm_quantity():
+            raw_quantity = quantity_var.get().strip()
+            try:
+                quantity = int(raw_quantity)
+            except (TypeError, ValueError):
+                messagebox.showerror(
+                    "Invalid Package Quantity",
+                    "Enter a positive whole number of packages.",
+                    parent=popup,
+                )
+                return
+
+            if quantity <= 0:
+                messagebox.showerror(
+                    "Invalid Package Quantity",
+                    "Package quantity must be greater than zero.",
+                    parent=popup,
+                )
+                return
+
+            if Decimal(quantity) < Decimal(str(minimum_order_quantity)):
+                messagebox.showerror(
+                    "Below Minimum Order Quantity",
+                    f"The supplier requires at least {minimum_text} packages.",
+                    parent=popup,
+                )
+                return
+
+            result["quantity"] = quantity
+            popup.destroy()
+
+        actions = ttk.Frame(popup)
+        actions.pack(fill="x", padx=12, pady=12)
+        ttk.Button(
+            actions, text="Cancel", command=popup.destroy
+        ).pack(side="right", padx=(6, 0))
+        ttk.Button(
+            actions, text="Confirm Quantity", command=confirm_quantity
+        ).pack(side="right")
+        popup.bind("<Return>", lambda _event: confirm_quantity())
+        popup.wait_window()
+        return result["quantity"]
+
+    def review_package_quantity(self):
+        """Open the package review dialog for the selected supplier offer."""
+        try:
+            offer = self._get_selected_offer()
+            quantity = self._show_package_quantity_dialog(
+                offer[3], offer[12], offer[4]
+            )
+            if quantity is not None:
+                self.quantity_var.set(str(quantity))
+        except (ValueError, TypeError) as error:
+            messagebox.showerror("Package Definition Error", str(error))
+        except Exception as error:
+            messagebox.showerror("Package Definition Error", str(error))
+
     def add_item(self):
         """Add the selected product to the current purchase."""
 
@@ -795,7 +1001,27 @@ class PurchaseFrame(ttk.Frame):
                 package_name,
             ) = self._get_selected_offer()
 
-            quantity = int(self.quantity_var.get())
+            raw_quantity = self.quantity_var.get().strip()
+            if raw_quantity:
+                try:
+                    quantity = int(raw_quantity)
+                except (TypeError, ValueError):
+                    raise ValueError(
+                        "Package quantity must be a positive whole number."
+                    ) from None
+            else:
+                quantity = self._show_package_quantity_dialog(
+                    package_specification_id,
+                    package_name,
+                    minimum_order_quantity,
+                )
+            if quantity is None:
+                return
+            if Decimal(quantity) < Decimal(str(minimum_order_quantity)):
+                raise ValueError(
+                    "Purchase quantity is below the supplier offer minimum order quantity."
+                )
+            self.quantity_var.set(str(quantity))
             unit_cost = Decimal(str(purchase_price))
 
             subtotal = self.service.calculate_item_subtotal(
@@ -851,6 +1077,11 @@ class PurchaseFrame(ttk.Frame):
         except (ValueError, TypeError) as error:
             messagebox.showerror(
                 "Invalid Item",
+                str(error),
+            )
+        except Exception as error:
+            messagebox.showerror(
+                "Package Definition Error",
                 str(error),
             )
 
@@ -967,7 +1198,6 @@ class PurchaseFrame(ttk.Frame):
             "Select Supplier"
         )
         self._clear_supplier_offers()
-        self.quantity_var.set("")
 
     def destroy(self):
         """Close database connections before destroying the frame."""
