@@ -4,36 +4,117 @@ from unittest.mock import MagicMock, patch
 from app.gui.purchases import PurchaseFrame
 
 
+def sample_offer():
+    return (
+        91,                    # supplier_offer_id
+        7,                     # supplier_id
+        11,                    # product_id
+        31,                    # package_specification_id
+        Decimal("2.0000"),     # MOQ
+        Decimal("24.50"),      # purchase price per package specification
+        True,                  # active
+        None,                  # created_at
+        None,                  # updated_at
+        3,                     # terms version
+        "SKU-11",
+        "Product A",
+        "Carton of 6",
+    )
+
+
 def make_frame():
     """Build a PurchaseFrame instance without creating a Tk window."""
     frame = PurchaseFrame.__new__(PurchaseFrame)
     frame.items = []
-    frame.suppliers = [(7, "Supplier A")]
-    frame.products = [(11, "SKU-11", "Product A", Decimal("4.00"))]
+    frame.suppliers = [(7, "Supplier A"), (8, "Supplier B")]
+    frame.offers = [sample_offer()]
     frame.service = MagicMock()
-    frame.service.calculate_item_subtotal.return_value = Decimal("12.00")
-    frame.service.calculate_total.return_value = Decimal("12.00")
+    frame.service.calculate_item_subtotal.return_value = Decimal("73.50")
+    frame.service.calculate_total.return_value = Decimal("73.50")
+    frame.service.supplier_offers.get_approved_active_offers_by_supplier.return_value = [
+        sample_offer()
+    ]
     frame.supplier_combo = MagicMock()
     frame.product_combo = MagicMock()
     frame.product_combo.current.return_value = 0
-    frame.product_combo.set = MagicMock()
     frame.supplier_combo.current.return_value = 0
     frame.quantity_var = MagicMock()
     frame.quantity_var.get.return_value = "3"
     frame.unit_cost_var = MagicMock()
-    frame.unit_cost_var.get.return_value = "4.00"
     frame.items_tree = MagicMock()
     frame.total_label = MagicMock()
+    frame.offer_status_label = MagicMock()
     return frame
 
 
-def test_add_item_locks_supplier_after_first_line():
+def test_supplier_selection_loads_only_approved_active_offers_for_supplier():
+    frame = make_frame()
+
+    frame._on_supplier_selected()
+
+    frame.service.supplier_offers.get_approved_active_offers_by_supplier.assert_called_once_with(
+        7
+    )
+    assert frame.offers == [sample_offer()]
+    assert "Product A [SKU-11]" in frame.product_combo.__setitem__.call_args.args[1][0]
+    assert "Carton of 6" in frame.product_combo.__setitem__.call_args.args[1][0]
+    assert "₹24.50 / package" in frame.product_combo.__setitem__.call_args.args[1][0]
+    assert "MOQ 2.0000" in frame.product_combo.__setitem__.call_args.args[1][0]
+    frame.offer_status_label.config.assert_called_once()
+
+
+def test_supplier_without_eligible_offers_shows_empty_state():
+    frame = make_frame()
+    frame.service.supplier_offers.get_approved_active_offers_by_supplier.return_value = []
+
+    frame._on_supplier_selected()
+
+    assert frame.offers == []
+    assert frame.product_combo.__setitem__.call_args.args == ("values", [])
+    frame.product_combo.set.assert_called_once_with("Select Offer")
+    frame.offer_status_label.config.assert_called_once_with(
+        text="No active offers with a current approved review."
+    )
+
+
+def test_supplier_offer_lookup_error_clears_choices_and_shows_feedback():
+    frame = make_frame()
+    frame.service.supplier_offers.get_approved_active_offers_by_supplier.side_effect = (
+        RuntimeError("database unavailable")
+    )
+
+    with patch("app.gui.purchases.messagebox.showerror") as showerror:
+        frame._on_supplier_selected()
+
+    assert frame.offers == []
+    frame.product_combo.set.assert_called_once_with("Select Offer")
+    frame.offer_status_label.config.assert_called_with(
+        text="Unable to load supplier offers."
+    )
+    showerror.assert_called_once_with(
+        "Supplier Offers Error",
+        "database unavailable",
+    )
+
+
+def test_product_selection_displays_supplier_offer_price():
+    frame = make_frame()
+
+    frame._on_product_selected()
+
+    frame.unit_cost_var.set.assert_called_once_with("24.50")
+
+
+def test_add_item_carries_supplier_offer_and_package_identity_and_locks_supplier():
     frame = make_frame()
 
     frame.add_item()
 
     assert len(frame.items) == 1
     assert frame.items[0]["product_id"] == 11
+    assert frame.items[0]["supplier_offer_id"] == 91
+    assert frame.items[0]["package_specification_id"] == 31
+    assert frame.items[0]["unit_cost"] == Decimal("24.50")
     frame.supplier_combo.configure.assert_called_once_with(state="disabled")
     frame.items_tree.insert.assert_called_once()
 
@@ -60,9 +141,11 @@ def test_deleting_last_line_unlocks_supplier():
     frame.items = [
         {
             "product_id": 11,
+            "supplier_offer_id": 91,
+            "package_specification_id": 31,
             "quantity": 3,
-            "unit_cost": Decimal("4.00"),
-            "subtotal": Decimal("12.00"),
+            "unit_cost": Decimal("24.50"),
+            "subtotal": Decimal("73.50"),
         }
     ]
     frame.items_tree.selection.return_value = ("line-1",)
@@ -88,7 +171,7 @@ def test_reset_purchase_clears_only_unsaved_form_state():
     frame.items_tree.delete.assert_called_once_with("line-1")
     frame.supplier_combo.configure.assert_called_once_with(state="readonly")
     frame.supplier_combo.set.assert_called_once_with("Select Supplier")
-    frame.product_combo.set.assert_called_once_with("Select Product")
+    frame.product_combo.set.assert_called_once_with("Select Offer")
     frame.quantity_var.set.assert_called_once_with("")
     frame.unit_cost_var.set.assert_called_once_with("")
     frame.service.save_purchase.assert_not_called()

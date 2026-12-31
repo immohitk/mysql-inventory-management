@@ -133,5 +133,31 @@ class TestSupplierOfferRepository(unittest.TestCase):
 
         self.cursor.close.assert_called_once()
 
+    def test_list_approved_active_by_supplier_filters_current_approved_terms(self):
+        self.cursor.fetchall.return_value = [(7, 12, 23, 34)]
+
+        result = self.repository.list_approved_active_by_supplier(12)
+
+        self.assertEqual(result, [(7, 12, 23, 34)])
+        query, params = self.db.execute.call_args.args
+        self.assertIn("WHERE offer.supplier_id = %s", query)
+        self.assertIn("offer.is_active = TRUE", query)
+        self.assertIn("review.review_status = 'APPROVED'", query)
+        self.assertIn("current_review.terms_version = offer.terms_version", query)
+        self.assertIn("MAX(current_review.id)", query)
+        self.assertIn("INNER JOIN products AS product", query)
+        self.assertIn("INNER JOIN package_specifications AS package_specification", query)
+        self.assertEqual(params, (12,))
+        self.cursor.close.assert_called_once()
+
+    def test_list_approved_active_by_supplier_closes_cursor_when_fetch_fails(self):
+        self.cursor.fetchall.side_effect = RuntimeError("fetch failed")
+
+        with self.assertRaisesRegex(RuntimeError, "fetch failed"):
+            self.repository.list_approved_active_by_supplier(12)
+
+        self.cursor.close.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

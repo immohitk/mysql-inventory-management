@@ -178,6 +178,11 @@ class SupplierOfferService:
             active_only=active_only,
         )
 
+    def get_approved_active_offers_by_supplier(self, supplier_id):
+        """Return active offers with a current approved review for a supplier."""
+        supplier_id = self._validate_id(supplier_id, "Supplier ID")
+        return self.repository.list_approved_active_by_supplier(supplier_id)
+
     def get_offers_by_product(self, product_id, active_only=False):
         """Return offers for one product."""
         product_id = self._validate_id(product_id, "Product ID")

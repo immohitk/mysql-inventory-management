@@ -87,6 +87,55 @@ class SupplierOfferRepository:
         finally:
             cursor.close()
 
+    def list_approved_active_by_supplier(self, supplier_id):
+        """List active supplier offers with an approved review for current terms.
+
+        Each row contains the offer snapshot columns followed by product SKU,
+        product name, and package specification name. Historical reviews for
+        older terms versions cannot make a current offer eligible.
+        """
+        cursor = self.db.execute(
+            """
+            SELECT
+                offer.id,
+                offer.supplier_id,
+                offer.product_id,
+                offer.package_specification_id,
+                offer.minimum_order_quantity,
+                offer.purchase_price,
+                offer.is_active,
+                offer.created_at,
+                offer.updated_at,
+                offer.terms_version,
+                product.sku,
+                product.name,
+                package_specification.name
+            FROM supplier_offers AS offer
+            INNER JOIN products AS product
+                ON product.id = offer.product_id
+            INNER JOIN package_specifications AS package_specification
+                ON package_specification.id =
+                    offer.package_specification_id
+            INNER JOIN supplier_offer_review_history AS review
+                ON review.id = (
+                    SELECT MAX(current_review.id)
+                    FROM supplier_offer_review_history AS current_review
+                    WHERE current_review.supplier_offer_id = offer.id
+                      AND current_review.terms_version = offer.terms_version
+                )
+            WHERE offer.supplier_id = %s
+              AND offer.is_active = TRUE
+              AND review.review_status = 'APPROVED'
+            ORDER BY product.name, product.sku,
+                     package_specification.name, offer.id
+            """,
+            (supplier_id,),
+        )
+        try:
+            return cursor.fetchall()
+        finally:
+            cursor.close()
+
     def list_by_product(self, product_id, active_only=False):
         """List offers for a product, optionally filtering active offers."""
         query = f"""

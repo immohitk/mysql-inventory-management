@@ -21,13 +21,12 @@ class PurchaseFrame(ttk.Frame):
         )
 
         self.suppliers = []
-        self.products = []
+        self.offers = []
         self.items = []
         self.on_purchase_saved = on_purchase_saved
 
         self._build_ui()
         self._load_suppliers()
-        self._load_products()
         self._load_purchase_history()
 
     def _build_ui(self):
@@ -76,9 +75,14 @@ class PurchaseFrame(ttk.Frame):
             sticky="w",
         )
 
+        self.supplier_combo.bind(
+            "<<ComboboxSelected>>",
+            self._on_supplier_selected,
+        )
+
         ttk.Label(
             form,
-            text="Product",
+            text="Supplier Offer",
         ).grid(
             row=1,
             column=0,
@@ -88,7 +92,7 @@ class PurchaseFrame(ttk.Frame):
         )
 
         self.product_var = tk.StringVar(
-            value="Select Product"
+            value="Select Offer"
         )
 
         self.product_combo = ttk.Combobox(
@@ -110,11 +114,24 @@ class PurchaseFrame(ttk.Frame):
             self._on_product_selected,
         )
 
+        self.offer_status_label = ttk.Label(
+            form,
+            text="Select a supplier to view eligible offers.",
+        )
+        self.offer_status_label.grid(
+            row=2,
+            column=0,
+            columnspan=2,
+            padx=5,
+            pady=(0, 5),
+            sticky="w",
+        )
+
         ttk.Label(
             form,
-            text="Quantity",
+            text="Package Quantity",
         ).grid(
-            row=2,
+            row=3,
             column=0,
             padx=5,
             pady=5,
@@ -128,7 +145,7 @@ class PurchaseFrame(ttk.Frame):
             textvariable=self.quantity_var,
             width=20,
         ).grid(
-            row=2,
+            row=3,
             column=1,
             padx=5,
             pady=5,
@@ -137,9 +154,9 @@ class PurchaseFrame(ttk.Frame):
 
         ttk.Label(
             form,
-            text="Unit Cost",
+            text="Offer Price / Package",
         ).grid(
-            row=3,
+            row=4,
             column=0,
             padx=5,
             pady=5,
@@ -152,8 +169,9 @@ class PurchaseFrame(ttk.Frame):
             form,
             textvariable=self.unit_cost_var,
             width=20,
+            state="readonly",
         ).grid(
-            row=3,
+            row=4,
             column=1,
             padx=5,
             pady=5,
@@ -162,7 +180,7 @@ class PurchaseFrame(ttk.Frame):
 
         button_frame = ttk.Frame(form)
         button_frame.grid(
-            row=4,
+            row=5,
             column=0,
             columnspan=2,
             pady=5,
@@ -443,30 +461,83 @@ class PurchaseFrame(ttk.Frame):
         self.supplier_combo["values"] = supplier_values
         self.supplier_var.set("Select Supplier")
 
-    def _load_products(self):
-        """Load products into the product dropdown."""
+    def _on_supplier_selected(self, event=None):
+        """Load only eligible offers for the selected supplier."""
+        try:
+            supplier_id = self._get_selected_supplier_id()
+        except ValueError:
+            self._clear_supplier_offers()
+            return
 
-        query = """
-            SELECT
-                id,
+        self._load_supplier_offers(supplier_id)
+
+    def _clear_supplier_offers(self):
+        """Clear offer choices when no supplier is selected."""
+        self.offers = []
+        self.product_combo["values"] = []
+        self.product_combo.set("Select Offer")
+        self.unit_cost_var.set("")
+        if hasattr(self, "offer_status_label"):
+            self.offer_status_label.config(
+                text="Select a supplier to view eligible offers."
+            )
+
+    def _load_supplier_offers(self, supplier_id):
+        """Load active offers approved for their current terms."""
+        try:
+            self.offers = (
+                self.service.supplier_offers
+                .get_approved_active_offers_by_supplier(supplier_id)
+            )
+        except Exception as error:
+            self._clear_supplier_offers()
+            self.offer_status_label.config(
+                text="Unable to load supplier offers."
+            )
+            messagebox.showerror(
+                "Supplier Offers Error",
+                str(error),
+            )
+            return
+
+        offer_values = [
+            (
+                f"{product_name} [{sku}] — {package_name} | "
+                f"₹{Decimal(str(purchase_price)):.2f} / package "
+                f"| MOQ {minimum_order_quantity}"
+            )
+            for (
+                offer_id,
+                offer_supplier_id,
+                product_id,
+                package_specification_id,
+                minimum_order_quantity,
+                purchase_price,
+                is_active,
+                created_at,
+                updated_at,
+                terms_version,
                 sku,
-                name,
-                cost_price
-            FROM products
-            ORDER BY id
-        """
-
-        cursor = self.lookup_db.execute(query)
-        self.products = cursor.fetchall()
-        cursor.close()
-
-        product_values = [
-            f"{product_id} - {sku} - {name}"
-            for product_id, sku, name, cost_price in self.products
+                product_name,
+                package_name,
+            ) in self.offers
         ]
 
-        self.product_combo["values"] = product_values
-        self.product_var.set("Select Product")
+        self.product_combo["values"] = offer_values
+        self.product_combo.set("Select Offer")
+        self.unit_cost_var.set("")
+
+        if self.offers:
+            self.offer_status_label.config(
+                text=(
+                    f"{len(self.offers)} active offer(s) with current "
+                    "approval. Price basis: package specification."
+                )
+            )
+        else:
+            self.offer_status_label.config(
+                text="No active offers with a current approved review."
+            )
 
     def _load_purchase_history(self):
         """Load purchase history into the history table."""
@@ -663,19 +734,16 @@ class PurchaseFrame(ttk.Frame):
         ).pack(pady=10)
 
     def _on_product_selected(self, event=None):
-        """Populate unit cost when a product is selected."""
-
+        """Show the selected approved offer price."""
         selected_index = self.product_combo.current()
 
         if selected_index < 0:
             return
 
-        product_id, sku, name, cost_price = self.products[
-            selected_index
-        ]
-
+        offer = self.offers[selected_index]
+        purchase_price = offer[5]
         self.unit_cost_var.set(
-            f"{Decimal(str(cost_price)):.2f}"
+            f"{Decimal(str(purchase_price)):.2f}"
         )
 
     def _get_selected_supplier_id(self):
@@ -692,17 +760,17 @@ class PurchaseFrame(ttk.Frame):
 
         return supplier_id
 
-    def _get_selected_product(self):
+    def _get_selected_offer(self):
         """Return the selected product information."""
 
         selected_index = self.product_combo.current()
 
         if selected_index < 0:
             raise ValueError(
-                "Please select a product."
+                "Please select a supplier offer."
             )
 
-        return self.products[selected_index]
+        return self.offers[selected_index]
 
     def add_item(self):
         """Add the selected product to the current purchase."""
@@ -711,17 +779,24 @@ class PurchaseFrame(ttk.Frame):
             # A purchase must have a supplier before any item can be added.
             self._get_selected_supplier_id()
 
-            product_id, sku, name, cost_price = (
-                self._get_selected_product()
-            )
+            (
+                supplier_offer_id,
+                offer_supplier_id,
+                product_id,
+                package_specification_id,
+                minimum_order_quantity,
+                purchase_price,
+                is_active,
+                created_at,
+                updated_at,
+                terms_version,
+                sku,
+                name,
+                package_name,
+            ) = self._get_selected_offer()
 
-            quantity = int(
-                self.quantity_var.get()
-            )
-
-            unit_cost = Decimal(
-                self.unit_cost_var.get()
-            )
+            quantity = int(self.quantity_var.get())
+            unit_cost = Decimal(str(purchase_price))
 
             subtotal = self.service.calculate_item_subtotal(
                 quantity,
@@ -730,6 +805,8 @@ class PurchaseFrame(ttk.Frame):
 
             item = {
                 "product_id": product_id,
+                "supplier_offer_id": supplier_offer_id,
+                "package_specification_id": package_specification_id,
                 "quantity": quantity,
                 "unit_cost": unit_cost,
                 "subtotal": subtotal,
@@ -750,7 +827,7 @@ class PurchaseFrame(ttk.Frame):
                 "end",
                 values=(
                     product_id,
-                    f"{sku} - {name}",
+                    f"{sku} - {name} ({package_name})",
                     quantity,
                     f"₹{unit_cost:.2f}",
                     f"₹{subtotal:.2f}",
@@ -889,11 +966,8 @@ class PurchaseFrame(ttk.Frame):
         self.supplier_combo.set(
             "Select Supplier"
         )
-        self.product_combo.set(
-            "Select Product"
-        )
+        self._clear_supplier_offers()
         self.quantity_var.set("")
-        self.unit_cost_var.set("")
 
     def destroy(self):
         """Close database connections before destroying the frame."""

@@ -447,5 +447,31 @@ class TestSupplierOfferService(unittest.TestCase):
         self.db.execute.assert_not_called()
 
 
+    def test_get_approved_active_offers_by_supplier_delegates_to_repository(self):
+        expected = [(7, 12, 23, 34)]
+        self.service.repository.list_approved_active_by_supplier = MagicMock(
+            return_value=expected
+        )
+
+        result = self.service.get_approved_active_offers_by_supplier(12)
+
+        self.assertEqual(result, expected)
+        self.service.repository.list_approved_active_by_supplier.assert_called_once_with(
+            12
+        )
+        self.db.execute.assert_not_called()
+
+    def test_get_approved_active_offers_by_supplier_rejects_invalid_id(self):
+        self.service.repository.list_approved_active_by_supplier = MagicMock()
+
+        for value in (0, -1, True, "12"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    self.service.get_approved_active_offers_by_supplier(value)
+
+        self.service.repository.list_approved_active_by_supplier.assert_not_called()
+        self.db.execute.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
