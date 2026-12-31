@@ -117,7 +117,7 @@ def test_add_item_carries_supplier_offer_and_package_identity_and_locks_supplier
     assert frame.items[0]["package_specification_id"] == 31
     assert frame.items[0]["unit_cost"] == Decimal("24.50")
     frame._show_package_quantity_dialog.assert_called_once_with(
-        31, "Carton of 6", Decimal("2.0000")
+        11, 31, "Carton of 6", Decimal("2.0000"), Decimal("24.50")
     )
     assert frame.quantity_var.set.call_args_list == [
         (("3",),),
@@ -193,7 +193,7 @@ def test_review_package_quantity_uses_selected_offer_package_specification():
     frame.review_package_quantity()
 
     frame._show_package_quantity_dialog.assert_called_once_with(
-        31, "Carton of 6", Decimal("2.0000")
+        11, 31, "Carton of 6", Decimal("2.0000"), Decimal("24.50")
     )
     frame.quantity_var.set.assert_called_once_with("4")
 

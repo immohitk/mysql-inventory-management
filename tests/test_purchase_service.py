@@ -511,6 +511,7 @@ class TestPurchaseServiceIntegerValidation(unittest.TestCase):
 
 class TestPurchaseServiceInitialization(unittest.TestCase):
 
+    @patch("app.services.purchase_service.UnitConversionService")
     @patch("app.services.purchase_service.PackageContentService")
     @patch("app.services.purchase_service.SupplierOfferService")
     @patch("app.services.purchase_service.InventoryService")
@@ -521,6 +522,7 @@ class TestPurchaseServiceInitialization(unittest.TestCase):
         inventory_class,
         supplier_offer_class,
         package_content_class,
+        unit_conversion_class,
     ):
         db = MagicMock()
 
@@ -533,10 +535,12 @@ class TestPurchaseServiceInitialization(unittest.TestCase):
         inventory_class.assert_called_once_with(db)
         supplier_offer_class.assert_called_once_with(db)
         package_content_class.assert_called_once_with(db)
+        unit_conversion_class.assert_called_once_with(db)
 
         service.close()
         db.close.assert_not_called()
 
+    @patch("app.services.purchase_service.UnitConversionService")
     @patch("app.services.purchase_service.PackageContentService")
     @patch("app.services.purchase_service.SupplierOfferService")
     @patch("app.services.purchase_service.DatabaseConnection")
@@ -549,6 +553,7 @@ class TestPurchaseServiceInitialization(unittest.TestCase):
         database_class,
         supplier_offer_class,
         package_content_class,
+        unit_conversion_class,
     ):
         db = MagicMock()
         database_class.return_value = db
@@ -559,10 +564,122 @@ class TestPurchaseServiceInitialization(unittest.TestCase):
         self.assertTrue(service._owns_connection)
         supplier_offer_class.assert_called_once_with(db)
         package_content_class.assert_called_once_with(db)
+        unit_conversion_class.assert_called_once_with(db)
 
         service.close()
 
         db.close.assert_called_once_with()
+
+
+class TestPurchasePackageQuantityPreview(unittest.TestCase):
+    def setUp(self):
+        self.service = PurchaseService.__new__(PurchaseService)
+        self.service.db = MagicMock()
+        self.service.package_contents = MagicMock()
+        self.service.unit_conversions = MagicMock()
+        self.cursor = self.service.db.execute.return_value
+        self.cursor.fetchone.return_value = (9, "Each", "ea")
+        self.service.unit_conversions.convert_with_trace.return_value = {
+            "target_quantity": Decimal("12")
+        }
+        self.snapshot = {
+            "source_package_specification_id": 31,
+            "content_nodes": [
+                {
+                    "parent_index": None,
+                    "quantity": Decimal("2"),
+                    "unit_id": 5,
+                    "nested_package_specification_id": 20,
+                },
+                {
+                    "parent_index": 0,
+                    "quantity": Decimal("6"),
+                    "unit_id": 7,
+                    "nested_package_specification_id": None,
+                },
+            ]
+        }
+
+    def test_preview_multiplies_nested_contents_and_calculates_package_cost(self):
+        result = self.service.calculate_package_quantity_preview(
+            product_id=11,
+            package_specification_id=31,
+            package_count=3,
+            unit_cost=Decimal("24.50"),
+            package_snapshot_data=self.snapshot,
+        )
+
+        self.assertEqual(result["base_quantity"], Decimal("36.0000"))
+        self.assertEqual(result["base_unit_name"], "Each")
+        self.assertEqual(result["conversion_status"], "RESOLVED")
+        self.assertEqual(result["quantity_basis"], "CATALOGUE_NOMINAL")
+        self.assertEqual(result["content_verification_status"], "UNVERIFIED")
+        self.assertEqual(result["price_basis"], "PACKAGE_SPECIFICATION")
+        self.assertEqual(result["subtotal"], Decimal("73.50"))
+        self.service.unit_conversions.convert_with_trace.assert_called_once_with(
+            Decimal("12"), 7, 9
+        )
+        self.cursor.close.assert_called_once_with()
+
+    def test_preview_marks_missing_inventory_unit_unresolved(self):
+        self.cursor.fetchone.return_value = (None, None, None)
+
+        result = self.service.calculate_package_quantity_preview(
+            11, 31, 2, "24.50", self.snapshot
+        )
+
+        self.assertEqual(result["conversion_status"], "UNRESOLVED")
+        self.assertIsNone(result["base_quantity"])
+        self.assertIn("no configured inventory unit", result["unresolved_reason"])
+        self.service.unit_conversions.convert_with_trace.assert_not_called()
+
+    def test_preview_does_not_return_partial_total_when_one_leaf_is_unresolved(self):
+        self.snapshot["content_nodes"].append({
+            "parent_index": None,
+            "quantity": Decimal("1"),
+            "unit_id": 8,
+            "nested_package_specification_id": None,
+        })
+        self.service.unit_conversions.convert_with_trace.side_effect = [
+            {"target_quantity": Decimal("12")},
+            ValueError("No conversion path exists between these units."),
+        ]
+
+        result = self.service.calculate_package_quantity_preview(
+            11, 31, 2, "24.50", self.snapshot
+        )
+
+        self.assertEqual(result["conversion_status"], "UNRESOLVED")
+        self.assertIsNone(result["base_quantity"])
+        self.assertIn("No conversion path", result["unresolved_reason"])
+
+    def test_preview_marks_empty_package_definition_unresolved(self):
+        result = self.service.calculate_package_quantity_preview(
+            11, 31, 2, "24.50", {
+                "source_package_specification_id": 31,
+                "content_nodes": [],
+            }
+        )
+
+        self.assertEqual(result["conversion_status"], "UNRESOLVED")
+        self.assertIsNone(result["base_quantity"])
+        self.assertIn("no defined contents", result["unresolved_reason"])
+
+    def test_preview_rejects_invalid_package_count(self):
+        with self.assertRaisesRegex(ValueError, "positive integer"):
+            self.service.calculate_package_quantity_preview(
+                11, 31, 0, "24.50", self.snapshot
+            )
+
+    def test_preview_rejects_snapshot_for_another_package_specification(self):
+        mismatched_snapshot = dict(self.snapshot)
+        mismatched_snapshot["source_package_specification_id"] = 99
+
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            self.service.calculate_package_quantity_preview(
+                11, 31, 2, "24.50", mismatched_snapshot
+            )
+
 
 
 class TestSupplierOfferValidation(unittest.TestCase):

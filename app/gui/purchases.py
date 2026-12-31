@@ -806,7 +806,12 @@ class PurchaseFrame(ttk.Frame):
         return f"{quantity_text} (unit/package form unspecified)"
 
     def _show_package_quantity_dialog(
-        self, package_specification_id, package_name, minimum_order_quantity
+        self,
+        product_id,
+        package_specification_id,
+        package_name,
+        minimum_order_quantity,
+        unit_cost,
     ):
         """Review the saved package definition and confirm ordered packages."""
         snapshot = self.service.package_contents.get_package_snapshot_data(
@@ -839,7 +844,7 @@ class PurchaseFrame(ttk.Frame):
 
         popup = tk.Toplevel(self)
         popup.title(f"Package Quantity - {package_name}")
-        popup.geometry("620x460")
+        popup.geometry("620x560")
         popup.transient(self.winfo_toplevel())
         popup.grab_set()
         popup.resizable(True, True)
@@ -919,6 +924,119 @@ class PurchaseFrame(ttk.Frame):
         quantity_entry.pack(side="left", padx=8)
         quantity_entry.focus_set()
 
+        preview_frame = ttk.LabelFrame(popup, text="Calculated Preview")
+        preview_frame.pack(fill="x", padx=12, pady=(4, 8))
+        base_quantity_label = ttk.Label(
+            preview_frame,
+            text="Nominal base quantity (catalogue; unverified): enter package count",
+            wraplength=570,
+        )
+        base_quantity_label.pack(anchor="w", padx=8, pady=(5, 2))
+        price_basis_label = ttk.Label(
+            preview_frame,
+            text="Price basis: one complete package specification",
+        )
+        price_basis_label.pack(anchor="w", padx=8, pady=2)
+        subtotal_label = ttk.Label(preview_frame, text="Offer subtotal: —")
+        subtotal_label.pack(anchor="w", padx=8, pady=2)
+        conversion_status_label = ttk.Label(
+            preview_frame, text="Conversion: waiting for package count", wraplength=570
+        )
+        conversion_status_label.pack(anchor="w", padx=8, pady=(2, 5))
+
+        def update_preview(*_args):
+            raw_quantity = quantity_var.get().strip()
+            if not raw_quantity:
+                base_quantity_label.config(
+                    text=(
+                        "Nominal base quantity (catalogue; unverified): "
+                        "enter package count"
+                    )
+                )
+                subtotal_label.config(text="Offer subtotal: —")
+                conversion_status_label.config(
+                    text="Conversion: waiting for package count"
+                )
+                return
+
+            try:
+                package_count = int(raw_quantity)
+            except (TypeError, ValueError):
+                base_quantity_label.config(
+                    text="Nominal base quantity (catalogue; unverified): unresolved"
+                )
+                subtotal_label.config(text="Offer subtotal: —")
+                conversion_status_label.config(
+                    text="Conversion: enter a positive whole package count"
+                )
+                return
+
+            if package_count <= 0:
+                base_quantity_label.config(
+                    text="Nominal base quantity (catalogue; unverified): unresolved"
+                )
+                subtotal_label.config(text="Offer subtotal: —")
+                conversion_status_label.config(
+                    text="Conversion: package count must be greater than zero"
+                )
+                return
+
+            try:
+                preview = self.service.calculate_package_quantity_preview(
+                    product_id=product_id,
+                    package_specification_id=package_specification_id,
+                    package_count=package_count,
+                    unit_cost=unit_cost,
+                    package_snapshot_data=snapshot,
+                )
+            except Exception as error:
+                subtotal = self.service.calculate_item_subtotal(
+                    package_count, unit_cost
+                )
+                base_quantity_label.config(
+                    text="Nominal base quantity (catalogue; unverified): unresolved"
+                )
+                subtotal_label.config(text=f"Offer subtotal: ₹{subtotal:.2f}")
+                conversion_status_label.config(
+                    text=f"Conversion: preview unavailable — {error}"
+                )
+                return
+
+            base_quantity = preview.get("base_quantity")
+            if preview.get("conversion_status") == "RESOLVED":
+                unit_label = preview.get("base_unit_code") or preview.get(
+                    "base_unit_name"
+                ) or "inventory units"
+                base_quantity_label.config(
+                    text=(
+                        "Nominal base quantity (catalogue; unverified): "
+                        f"{base_quantity} {unit_label}"
+                    )
+                )
+                conversion_status_label.config(
+                    text=(
+                        "Conversion: resolved. Catalogue contents are not "
+                        "verified for the actual delivery."
+                    )
+                )
+            else:
+                base_quantity_label.config(
+                    text="Nominal base quantity (catalogue; unverified): unresolved"
+                )
+                conversion_status_label.config(
+                    text=(
+                        "Conversion: unresolved — "
+                        + str(preview.get("unresolved_reason") or "verification required")
+                    )
+                )
+
+            subtotal_label.config(
+                text=f"Offer subtotal: ₹{preview['subtotal']:.2f}"
+            )
+
+        quantity_var.trace_add("write", update_preview)
+        update_preview()
+
         result = {"quantity": None}
 
         def confirm_quantity():
@@ -969,7 +1087,11 @@ class PurchaseFrame(ttk.Frame):
         try:
             offer = self._get_selected_offer()
             quantity = self._show_package_quantity_dialog(
-                offer[3], offer[12], offer[4]
+                offer[2],
+                offer[3],
+                offer[12],
+                offer[4],
+                Decimal(str(offer[5])),
             )
             if quantity is not None:
                 self.quantity_var.set(str(quantity))
@@ -1011,9 +1133,11 @@ class PurchaseFrame(ttk.Frame):
                     ) from None
             else:
                 quantity = self._show_package_quantity_dialog(
+                    product_id,
                     package_specification_id,
                     package_name,
                     minimum_order_quantity,
+                    Decimal(str(purchase_price)),
                 )
             if quantity is None:
                 return

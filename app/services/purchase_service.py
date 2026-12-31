@@ -5,6 +5,7 @@ from app.db.purchase_repository import PurchaseRepository
 from app.services.inventory_service import InventoryService
 from app.services.package_content_service import PackageContentService
 from app.services.supplier_offer_service import SupplierOfferService
+from app.services.unit_conversion_service import UnitConversionService
 
 
 class PurchaseService:
@@ -18,6 +19,7 @@ class PurchaseService:
         self.inventory = InventoryService(self.db)
         self.supplier_offers = SupplierOfferService(self.db)
         self.package_contents = PackageContentService(self.db)
+        self.unit_conversions = UnitConversionService(self.db)
 
     def _validate_supplier(self, supplier_id):
         """Validate that the supplier exists."""
@@ -234,6 +236,202 @@ class PurchaseService:
         cost = self._validate_unit_cost(unit_cost)
 
         return Decimal(quantity) * cost
+
+    def calculate_package_quantity_preview(
+        self,
+        product_id,
+        package_specification_id,
+        package_count,
+        unit_cost,
+        package_snapshot_data=None,
+    ):
+        """Calculate package cost and a nominal catalogue-based quantity preview.
+
+        The preview multiplies quantities along each nested-package path and
+        converts terminal contents into the product's configured inventory
+        unit. Catalogue contents remain unverified for an actual delivery; any
+        unresolved terminal conversion suppresses the aggregate quantity.
+        """
+        if (
+            isinstance(product_id, bool)
+            or not isinstance(product_id, int)
+            or product_id <= 0
+        ):
+            raise ValueError("Product ID must be a positive integer.")
+        if (
+            isinstance(package_specification_id, bool)
+            or not isinstance(package_specification_id, int)
+            or package_specification_id <= 0
+        ):
+            raise ValueError("Package specification ID must be a positive integer.")
+
+        self._validate_quantity(package_count)
+        cost = self._validate_unit_cost(unit_cost)
+        subtotal = self.calculate_item_subtotal(package_count, cost)
+
+        cursor = self.db.execute(
+            """
+            SELECT p.inventory_unit_id, u.name, u.code
+            FROM products AS p
+            LEFT JOIN units AS u ON u.id = p.inventory_unit_id
+            WHERE p.id = %s
+            """,
+            (product_id,),
+        )
+        try:
+            product = cursor.fetchone()
+        finally:
+            cursor.close()
+
+        if product is None:
+            raise ValueError("Product does not exist.")
+
+        snapshot = package_snapshot_data
+        if snapshot is None:
+            snapshot = self.package_contents.get_package_snapshot_data(
+                package_specification_id
+            )
+        if not isinstance(snapshot, dict):
+            raise ValueError("The saved package definition is unavailable.")
+        if snapshot.get("source_package_specification_id") != package_specification_id:
+            raise ValueError("Package snapshot does not match the selected specification.")
+
+        nodes = snapshot.get("content_nodes")
+        if not isinstance(nodes, list):
+            raise ValueError("The saved package definition is invalid.")
+
+        result = {
+            "package_count": package_count,
+            "price_basis": "PACKAGE_SPECIFICATION",
+            "unit_cost": cost,
+            "subtotal": subtotal,
+            "base_quantity": None,
+            "quantity_basis": "CATALOGUE_NOMINAL",
+            "content_verification_status": "UNVERIFIED",
+            "base_unit_name": product[1],
+            "base_unit_code": product[2],
+            "conversion_status": "UNRESOLVED",
+            "unresolved_reason": None,
+        }
+
+        inventory_unit_id = product[0]
+        if inventory_unit_id is None:
+            result["unresolved_reason"] = (
+                "The product has no configured inventory unit."
+            )
+            return result
+        if product[1] is None or product[2] is None:
+            result["unresolved_reason"] = (
+                "The product inventory unit details are incomplete."
+            )
+            return result
+        if not nodes:
+            result["unresolved_reason"] = (
+                "The saved package specification has no defined contents."
+            )
+            return result
+
+        children = {}
+        for index, node in enumerate(nodes):
+            if not isinstance(node, dict):
+                raise ValueError("The saved package definition contains an invalid node.")
+            parent_index = node.get("parent_index")
+            if parent_index is not None and (
+                not isinstance(parent_index, int)
+                or isinstance(parent_index, bool)
+                or parent_index < 0
+                or parent_index >= index
+            ):
+                raise ValueError("The saved package definition has an invalid hierarchy.")
+            children.setdefault(parent_index, []).append(index)
+
+        terminal_indexes = [
+            index for index in range(len(nodes))
+            if not children.get(index)
+        ]
+        if not terminal_indexes:
+            result["unresolved_reason"] = (
+                "The saved package specification has no terminal contents."
+            )
+            return result
+
+        total_base_quantity = Decimal("0")
+        unresolved_reasons = []
+        for terminal_index in terminal_indexes:
+            terminal = nodes[terminal_index]
+            if terminal.get("nested_package_specification_id") is not None:
+                unresolved_reasons.append(
+                    "A nested package has no captured contents."
+                )
+                continue
+
+            path_quantity = Decimal("1")
+            current_index = terminal_index
+            while current_index is not None:
+                node = nodes[current_index]
+                try:
+                    node_quantity = Decimal(str(node["quantity"]))
+                except (KeyError, TypeError, ValueError):
+                    unresolved_reasons.append(
+                        "A package content quantity is invalid."
+                    )
+                    path_quantity = None
+                    break
+                if not node_quantity.is_finite() or node_quantity <= 0:
+                    unresolved_reasons.append(
+                        "A package content quantity is invalid."
+                    )
+                    path_quantity = None
+                    break
+                path_quantity *= node_quantity
+                current_index = node.get("parent_index")
+
+            if path_quantity is None:
+                continue
+
+            source_unit_id = terminal.get("unit_id")
+            if (
+                isinstance(source_unit_id, bool)
+                or not isinstance(source_unit_id, int)
+                or source_unit_id <= 0
+            ):
+                unresolved_reasons.append(
+                    "A terminal package content has no valid unit."
+                )
+                continue
+
+            try:
+                converted = self.unit_conversions.convert_with_trace(
+                    path_quantity,
+                    source_unit_id,
+                    inventory_unit_id,
+                )["target_quantity"]
+            except ValueError as error:
+                unresolved_reasons.append(str(error))
+                continue
+
+            total_base_quantity += converted
+
+        if unresolved_reasons:
+            result["unresolved_reason"] = "; ".join(dict.fromkeys(unresolved_reasons))
+            return result
+
+        package_total = total_base_quantity * Decimal(package_count)
+        supported_quantity = package_total.quantize(Decimal("0.0001"))
+        if supported_quantity != package_total:
+            result["unresolved_reason"] = (
+                "The calculated base quantity exceeds the supported 4-decimal precision."
+            )
+            return result
+        if supported_quantity <= 0 or supported_quantity >= Decimal("10000000000"):
+            result["unresolved_reason"] = (
+                "The calculated base quantity is outside the supported inventory range."
+            )
+            return result
+
+        result["base_quantity"] = supported_quantity
+        result["conversion_status"] = "RESOLVED"
+        return result
 
     def _validate_invoice_line_amount(self, amount):
         """Validate an explicitly supplied invoice line amount."""
