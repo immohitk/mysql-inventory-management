@@ -7,8 +7,9 @@ from app.services.category_service import CategoryService
 class CategoryFrame(ttk.Frame):
     """Display the category management screen."""
 
-    def __init__(self, parent):
+    def __init__(self, parent, on_master_data_changed=None):
         super().__init__(parent, padding=15)
+        self.on_master_data_changed = on_master_data_changed
 
         self.service = CategoryService()
 
@@ -250,6 +251,8 @@ class CategoryFrame(ttk.Frame):
             )
 
             self.refresh_categories()
+            if self.on_master_data_changed:
+                self.on_master_data_changed("categories")
 
         except Exception as error:
             messagebox.showerror(
@@ -283,6 +286,8 @@ class CategoryFrame(ttk.Frame):
             )
 
             self.refresh_categories()
+            if self.on_master_data_changed:
+                self.on_master_data_changed("categories")
 
         except Exception as error:
             messagebox.showerror(
@@ -318,6 +323,8 @@ class CategoryFrame(ttk.Frame):
             )
 
             self.refresh_categories()
+            if self.on_master_data_changed:
+                self.on_master_data_changed("categories")
 
         except Exception as error:
             messagebox.showerror(

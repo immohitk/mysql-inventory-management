@@ -1,3 +1,4 @@
+import copy
 import tkinter as tk
 from datetime import date
 from decimal import Decimal
@@ -23,6 +24,8 @@ class PurchaseFrame(ttk.Frame):
         self.suppliers = []
         self.offers = []
         self.items = []
+        self.invoice_financials = {}
+        self.invoice_review = None
         self.on_purchase_saved = on_purchase_saved
 
         self._build_ui()
@@ -188,9 +191,33 @@ class PurchaseFrame(ttk.Frame):
             sticky="w",
         )
 
+        ttk.Label(
+            form,
+            text="Invoice Line Amount (before separate discounts/taxes)",
+        ).grid(
+            row=5,
+            column=0,
+            padx=5,
+            pady=5,
+            sticky="w",
+        )
+
+        self.invoice_line_amount_var = tk.StringVar()
+        ttk.Entry(
+            form,
+            textvariable=self.invoice_line_amount_var,
+            width=20,
+        ).grid(
+            row=5,
+            column=1,
+            padx=5,
+            pady=5,
+            sticky="w",
+        )
+
         button_frame = ttk.Frame(form)
         button_frame.grid(
-            row=5,
+            row=6,
             column=0,
             columnspan=2,
             pady=5,
@@ -216,19 +243,22 @@ class PurchaseFrame(ttk.Frame):
 
         ttk.Button(
             button_frame,
+            text="Invoice Adjustments...",
+            command=self.edit_invoice_adjustments,
+        ).pack(side="left", padx=5)
+
+        ttk.Button(
+            button_frame,
             text="Reset Purchase",
             command=self.reset_purchase,
-        ).pack(
-            side="left",
-            padx=5,
-        )
+        ).pack(side="left", padx=5)
 
         columns = (
             "product_id",
             "product",
             "quantity",
             "unit_cost",
-            "subtotal",
+            "invoice_amount",
         )
 
         items_frame = ttk.Frame(self)
@@ -273,12 +303,12 @@ class PurchaseFrame(ttk.Frame):
         )
         self.items_tree.heading(
             "unit_cost",
-            text="Unit Cost",
+            text="Offer Price / Package",
             anchor="center",
         )
         self.items_tree.heading(
-            "subtotal",
-            text="Subtotal",
+            "invoice_amount",
+            text="Invoice Line Amount",
             anchor="center",
         )
 
@@ -303,8 +333,8 @@ class PurchaseFrame(ttk.Frame):
             anchor="center",
         )
         self.items_tree.column(
-            "subtotal",
-            width=120,
+            "invoice_amount",
+            width=150,
             anchor="center",
         )
 
@@ -324,11 +354,13 @@ class PurchaseFrame(ttk.Frame):
             text="Total: ₹0.00",
             font=("Arial", 12, "bold"),
         )
-        self.total_label.pack(
-            anchor="e",
-            padx=10,
-            pady=2,
+        self.total_label.pack(anchor="e", padx=10, pady=2)
+        self.review_label = ttk.Label(
+            self,
+            text="Merchandise, discounts, taxes and charges will appear here.",
+            justify="right",
         )
+        self.review_label.pack(anchor="e", padx=10, pady=(0, 4))
 
         ttk.Button(
             self,
@@ -488,6 +520,8 @@ class PurchaseFrame(ttk.Frame):
         self.product_combo.set("Select Offer")
         self.quantity_var.set("")
         self.unit_cost_var.set("")
+        if hasattr(self, "invoice_line_amount_var"):
+            self.invoice_line_amount_var.set("")
         if hasattr(self, "offer_status_label"):
             self.offer_status_label.config(
                 text="Select a supplier to view eligible offers."
@@ -1148,6 +1182,26 @@ class PurchaseFrame(ttk.Frame):
             self.quantity_var.set(str(quantity))
             unit_cost = Decimal(str(purchase_price))
 
+            raw_invoice_amount = self.invoice_line_amount_var.get().strip()
+            if not raw_invoice_amount:
+                raise ValueError(
+                    "Enter the invoice line amount exactly as recorded on the supplier invoice."
+                )
+            try:
+                invoice_line_amount = Decimal(raw_invoice_amount)
+            except Exception:
+                raise ValueError(
+                    "Invoice line amount must be a valid decimal amount."
+                ) from None
+            if not invoice_line_amount.is_finite() or invoice_line_amount < 0:
+                raise ValueError(
+                    "Invoice line amount must be finite and non-negative."
+                )
+            if invoice_line_amount.as_tuple().exponent < -2:
+                raise ValueError(
+                    "Invoice line amount supports at most two decimal places."
+                )
+
             subtotal = self.service.calculate_item_subtotal(
                 quantity,
                 unit_cost,
@@ -1160,9 +1214,13 @@ class PurchaseFrame(ttk.Frame):
                 "quantity": quantity,
                 "unit_cost": unit_cost,
                 "subtotal": subtotal,
+                "invoice_line_amount": invoice_line_amount,
             }
 
             self.items.append(item)
+            if "lines" in self.invoice_financials:
+                self.invoice_financials["lines"].append({})
+            self.invoice_financials.pop("supplied_invoice_total", None)
 
             # A purchase belongs to one supplier.
             # Lock the supplier after the first item is added
@@ -1180,23 +1238,18 @@ class PurchaseFrame(ttk.Frame):
                     f"{sku} - {name} ({package_name})",
                     quantity,
                     f"₹{unit_cost:.2f}",
-                    f"₹{subtotal:.2f}",
+                    f"₹{invoice_line_amount:.2f}",
                 ),
             )
 
-            total = self.service.calculate_total(
-                self.items
-            )
-
-            self.total_label.config(
-                text=f"Total: ₹{total:.2f}"
-            )
+            self._refresh_invoice_review()
 
             self.product_combo.set(
                 "Select Product"
             )
             self.quantity_var.set("")
             self.unit_cost_var.set("")
+            self.invoice_line_amount_var.set("")
 
         except (ValueError, TypeError) as error:
             messagebox.showerror(
@@ -1227,24 +1280,242 @@ class PurchaseFrame(ttk.Frame):
         )
 
         del self.items[selected_index]
+        if "lines" in self.invoice_financials and selected_index < len(self.invoice_financials["lines"]):
+            del self.invoice_financials["lines"][selected_index]
+        self.invoice_financials.pop("supplied_invoice_total", None)
         self.items_tree.delete(selected_item)
 
-        if self.items:
-            total = self.service.calculate_total(
-                self.items
-            )
-        else:
-            total = Decimal("0.00")
-
-        self.total_label.config(
-            text=f"Total: ₹{total:.2f}"
-        )
+        self._refresh_invoice_review()
 
         # If no items remain, allow a different supplier to be selected.
         if not self.items:
             self.supplier_combo.configure(
                 state="readonly"
             )
+
+    def _refresh_invoice_review(self):
+        """Recalculate and display the current invoice breakdown."""
+        if not self.items:
+            self.invoice_review = None
+            self.total_label.config(text="Total: ₹0.00")
+            self.review_label.config(
+                text="Merchandise, discounts, taxes and charges will appear here."
+            )
+            return None
+
+        review = self.service.prepare_invoice_review(
+            self.items, invoice_financials=self.invoice_financials
+        )
+        summary = review["summary"]
+        self.invoice_review = review
+        self.total_label.config(text=f"Invoice Total: ₹{summary['invoice_total']:.2f}")
+        self.review_label.config(
+            text=(
+                f"Merchandise: ₹{summary['merchandise_subtotal']:.2f}  |  "
+                f"Discounts: ₹{summary['total_discounts']:.2f}  |  "
+                f"Taxes: ₹{summary['total_taxes']:.2f}  |  "
+                f"Charges: ₹{summary['total_charges']:.2f}  |  "
+                f"Net merchandise: ₹{summary['net_merchandise']:.2f}"
+            )
+        )
+        return review
+
+    def edit_invoice_adjustments(self):
+        """Edit explicit header discounts, taxes and charges for this invoice."""
+        if not self.items:
+            messagebox.showwarning(
+                "No Purchase Items",
+                "Add at least one purchase item before entering invoice adjustments.",
+            )
+            return
+
+        popup = tk.Toplevel(self)
+        popup.title("Invoice Adjustments")
+        popup.transient(self.winfo_toplevel())
+        popup.grab_set()
+        popup.geometry("760x520")
+
+        working = copy.deepcopy({
+            "lines": self.invoice_financials.get("lines", []),
+            "header_discounts": self.invoice_financials.get("header_discounts", []),
+            "header_taxes": self.invoice_financials.get("header_taxes", []),
+            "header_charges": self.invoice_financials.get("header_charges", []),
+        })
+        while len(working["lines"]) < len(self.items):
+            working["lines"].append({})
+        if len(working["lines"]) > len(self.items):
+            working["lines"] = working["lines"][:len(self.items)]
+        form = ttk.LabelFrame(popup, text="Add header component")
+        form.pack(fill="x", padx=12, pady=10)
+        component_var = tk.StringVar(value="Discount")
+        scope_var = tk.StringVar(value="Header")
+        line_var = tk.StringVar()
+        name_var = tk.StringVar()
+        code_var = tk.StringVar()
+        method_var = tk.StringVar(value="fixed")
+        value_var = tk.StringVar()
+        basis_var = tk.StringVar()
+        charge_type_var = tk.StringVar(value="freight")
+
+        line_labels = [
+            f"Line {index + 1} — Product {item.get('product_id', '—')}"
+            for index, item in enumerate(self.items)
+        ]
+        line_var.set(line_labels[0])
+        fields = (
+            ("Component", ttk.Combobox(form, textvariable=component_var,
+                values=("Discount", "Tax", "Charge"), state="readonly", width=13)),
+            ("Scope", ttk.Combobox(form, textvariable=scope_var,
+                values=("Header", "Selected line"), state="readonly", width=13)),
+            ("Purchase line", ttk.Combobox(form, textvariable=line_var,
+                values=line_labels, state="readonly", width=22)),
+            ("Name", ttk.Entry(form, textvariable=name_var, width=20)),
+            ("Code", ttk.Entry(form, textvariable=code_var, width=14)),
+            ("Method", ttk.Combobox(form, textvariable=method_var,
+                values=("fixed", "percentage"), state="readonly", width=13)),
+            ("Value / Amount", ttk.Entry(form, textvariable=value_var, width=14)),
+            ("Taxable basis", ttk.Entry(form, textvariable=basis_var, width=14)),
+            ("Charge category", ttk.Combobox(form, textvariable=charge_type_var,
+                values=("freight", "handling", "other"), state="readonly", width=13)),
+        )
+        for index, (label_text, widget) in enumerate(fields):
+            row, column = divmod(index, 4)
+            ttk.Label(form, text=label_text).grid(row=row * 2, column=column, padx=5, pady=(5, 1), sticky="w")
+            widget.grid(row=row * 2 + 1, column=column, padx=5, pady=(0, 5), sticky="ew")
+
+        tree = ttk.Treeview(
+            form, columns=("kind", "name", "method", "value", "basis"),
+            show="headings", height=6,
+        )
+        for column, heading, width in (
+            ("kind", "Type", 85), ("name", "Name", 170),
+            ("method", "Method", 100), ("value", "Value", 100),
+            ("basis", "Taxable basis / category", 180),
+        ):
+            tree.heading(column, text=heading)
+            tree.column(column, width=width, anchor="w")
+        tree.grid(row=7, column=0, columnspan=4, padx=5, pady=8, sticky="ew")
+        refs = []
+
+        def render():
+            tree.delete(*tree.get_children())
+            refs.clear()
+            component_keys = (("discounts", "Discount"), ("taxes", "Tax"), ("charges", "Charge"))
+            for line_index, line_details in enumerate(working["lines"]):
+                for key, kind in component_keys:
+                    for component in line_details.get(key, []):
+                        refs.append((line_details.setdefault(key, []), component))
+                        if key == "charges":
+                            method, value, basis = "fixed", component["amount"], component["type"]
+                        else:
+                            method = component.get("type", component.get("tax_type", ""))
+                            value, basis = component.get("value", ""), component.get("taxable_basis", "—")
+                        tree.insert("", "end", values=(f"Line {line_index + 1} {kind}", component["name"], method, str(value), str(basis or "—")))
+            for key, kind in (("header_discounts", "Header discount"), ("header_taxes", "Header tax"), ("header_charges", "Header charge")):
+                for component in working[key]:
+                    refs.append((working[key], component))
+                    if key == "header_charges":
+                        method, value, basis = "fixed", component["amount"], component["type"]
+                    else:
+                        method = component.get("type", component.get("tax_type", ""))
+                        value, basis = component.get("value", ""), component.get("taxable_basis", "—")
+                    tree.insert("", "end", values=(kind, component["name"], method, str(value), str(basis or "—")))
+
+        def add_component():
+            try:
+                kind = component_var.get()
+                name = name_var.get().strip()
+                code = code_var.get().strip() or None
+                raw_value = value_var.get().strip()
+                if not name or not raw_value:
+                    raise ValueError("Enter a component name and value.")
+                value = Decimal(raw_value)
+                if not value.is_finite() or value < 0:
+                    raise ValueError("Component value must be finite and non-negative.")
+                method = method_var.get()
+                if kind == "Discount":
+                    if method == "fixed" and value.as_tuple().exponent < -2:
+                        raise ValueError("Fixed discount supports at most two decimal places.")
+                    if method == "percentage" and value > 100:
+                        raise ValueError("Discount rate cannot exceed 100 percent.")
+                    component = {"name": name, "code": code, "type": method, "value": value}
+                    target = (
+                        working["lines"][line_labels.index(line_var.get())].setdefault("discounts", [])
+                        if scope_var.get() == "Selected line" else working["header_discounts"]
+                    )
+                    target.append(component)
+                elif kind == "Tax":
+                    component = {"name": name, "code": code, "tax_type": method, "value": value}
+                    if method == "fixed" and value.as_tuple().exponent < -2:
+                        raise ValueError("Fixed tax supports at most two decimal places.")
+                    if method == "percentage":
+                        raw_basis = basis_var.get().strip()
+                        if not raw_basis:
+                            raise ValueError("Percentage tax requires an explicit taxable basis.")
+                        basis = Decimal(raw_basis)
+                        if not basis.is_finite() or basis < 0 or basis.as_tuple().exponent < -2:
+                            raise ValueError("Taxable basis must be non-negative with at most two decimal places.")
+                        component["taxable_basis"] = basis
+                    target = (
+                        working["lines"][line_labels.index(line_var.get())].setdefault("taxes", [])
+                        if scope_var.get() == "Selected line" else working["header_taxes"]
+                    )
+                    target.append(component)
+                else:
+                    if value.as_tuple().exponent < -2:
+                        raise ValueError("Charge amounts support at most two decimal places.")
+                    if method != "fixed":
+                        raise ValueError("Charges are fixed amounts; choose the fixed method.")
+                    component = {"name": name, "code": code, "type": charge_type_var.get(), "amount": value}
+                    target = (
+                        working["lines"][line_labels.index(line_var.get())].setdefault("charges", [])
+                        if scope_var.get() == "Selected line" else working["header_charges"]
+                    )
+                    target.append(component)
+                render()
+                name_var.set("")
+                code_var.set("")
+                value_var.set("")
+                basis_var.set("")
+            except (ValueError, ArithmeticError) as error:
+                messagebox.showerror("Invalid Invoice Component", str(error), parent=popup)
+
+        def remove_component():
+            selected = tree.selection()
+            if selected:
+                target, component = refs[tree.index(selected[0])]
+                target.remove(component)
+                render()
+
+        ttk.Button(form, text="Add Component", command=add_component).grid(row=6, column=0, padx=5, pady=5, sticky="w")
+        ttk.Button(form, text="Remove Selected", command=remove_component).grid(row=6, column=1, padx=5, pady=5, sticky="w")
+        form.columnconfigure(3, weight=1)
+        render()
+
+        total_frame = ttk.Frame(popup)
+        total_frame.pack(fill="x", padx=12, pady=5)
+        supplied_total_var = tk.StringVar(value=str(self.invoice_financials.get("supplied_invoice_total", "")))
+        ttk.Label(total_frame, text="Supplier invoice total (optional reconciliation)").pack(side="left")
+        ttk.Entry(total_frame, textvariable=supplied_total_var, width=18).pack(side="left", padx=8)
+
+        def apply_adjustments():
+            try:
+                candidate = {key: list(value) for key, value in working.items()}
+                raw_total = supplied_total_var.get().strip()
+                if raw_total:
+                    candidate["supplied_invoice_total"] = Decimal(raw_total)
+                review = self.service.prepare_invoice_review(self.items, candidate)
+                self.invoice_financials = candidate
+                self.invoice_review = review
+                self._refresh_invoice_review()
+                popup.destroy()
+            except (ValueError, TypeError, ArithmeticError) as error:
+                messagebox.showerror("Invoice Review Error", str(error), parent=popup)
+
+        actions = ttk.Frame(popup)
+        actions.pack(fill="x", padx=12, pady=10)
+        ttk.Button(actions, text="Cancel", command=popup.destroy).pack(side="right", padx=(5, 0))
+        ttk.Button(actions, text="Apply and Review", command=apply_adjustments).pack(side="right")
 
     def reset_purchase(self):
         """Clear the entire current purchase form."""
@@ -1277,6 +1548,7 @@ class PurchaseFrame(ttk.Frame):
                 supplier_id=supplier_id,
                 purchase_date=date.today(),
                 items=self.items,
+                invoice_financials=(self.invoice_financials or None),
             )
 
             messagebox.showinfo(
@@ -1306,14 +1578,18 @@ class PurchaseFrame(ttk.Frame):
         """Reset the purchase form after a successful save."""
 
         self.items.clear()
+        self.invoice_financials = {}
+        self.invoice_review = None
 
         self.items_tree.delete(
             *self.items_tree.get_children()
         )
 
-        self.total_label.config(
-            text="Total: ₹0.00"
-        )
+        self.total_label.config(text="Total: ₹0.00")
+        if hasattr(self, "review_label"):
+            self.review_label.config(
+                text="Merchandise, discounts, taxes and charges will appear here."
+            )
 
         self.supplier_combo.configure(
             state="readonly"

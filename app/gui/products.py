@@ -3,6 +3,8 @@ from tkinter import ttk, messagebox
 
 from app.services.product_service import ProductService
 from app.services.unit_service import UnitService
+from app.services.category_service import CategoryService
+from app.services.supplier_service import SupplierService
 
 
 class ProductFrame(ttk.Frame):
@@ -13,25 +15,58 @@ class ProductFrame(ttk.Frame):
 
         self.service = ProductService()
         self.unit_service = UnitService(self.service.db)
+        self.category_service = CategoryService(self.service.db)
+        self.supplier_service = SupplierService(self.service.db)
         self.unit_options = {}
+        self.category_options = {}
+        self.supplier_options = {}
         self.unit_labels_by_id = {}
-        self._load_inventory_units()
+        self._load_master_data()
 
         self._build_ui()
 
-    def _load_inventory_units(self):
-        """Load explicit units for product base-unit selection."""
+    def _load_master_data(self):
+        """Reload category, supplier and inventory-unit dropdown choices.
+
+        End any previous read transaction before querying.  With MySQL's
+        REPEATABLE READ isolation, otherwise this connection can keep seeing
+        the snapshot from before another master-data screen committed a change.
+        """
+        self.service.db.rollback()
         units = self.unit_service.list_units()
         self.unit_options = {
-            f"{unit_id} - {name} ({code}) [{unit_type}]": unit_id
+            f"{name} ({code}) [{unit_type}]": unit_id
             for unit_id, name, code, unit_type in units
         }
         self.unit_labels_by_id = {
             unit_id: f"{name} ({code}) [{unit_type}]"
             for unit_id, name, code, unit_type in units
         }
-        if hasattr(self, "inventory_unit_combo"):
-            self.inventory_unit_combo.configure(values=tuple(self.unit_options))
+
+        categories = self.category_service.get_all_categories()
+        self.category_options = {name: category_id for category_id, name, *_ in categories}
+        self.category_labels_by_id = {category_id: name for category_id, name, *_ in categories}
+
+        suppliers = self.supplier_service.get_all_suppliers()
+        self.supplier_options = {name: supplier_id for supplier_id, name, *_ in suppliers}
+        self.supplier_labels_by_id = {supplier_id: name for supplier_id, name, *_ in suppliers}
+
+        for widget, options in (
+            (getattr(self, "inventory_unit_combo", None), self.unit_options),
+            (getattr(self, "category_combo", None), self.category_options),
+            (getattr(self, "supplier_combo", None), self.supplier_options),
+        ):
+            if widget is not None:
+                current = widget.get()
+                widget.configure(values=tuple(options))
+                if current not in options:
+                    widget.set("")
+
+    def refresh_master_data(self, changed=None):
+        """Refresh dropdowns immediately after master-data changes."""
+        self._load_master_data()
+        if hasattr(self, "tree"):
+            self.refresh_products()
 
     def _selected_inventory_unit_id(self):
         """Return the selected unit ID, or None for an unassigned legacy row."""
@@ -86,38 +121,26 @@ class ProductFrame(ttk.Frame):
             sticky="ew",
         )
 
-        ttk.Label(form_frame, text="Category ID:").grid(
-            row=1,
-            column=0,
-            padx=(0, 10),
-            pady=5,
-            sticky="w",
+        ttk.Label(form_frame, text="Category:").grid(
+            row=1, column=0, padx=(0, 10), pady=5, sticky="w",
+        )
+        self.category_combo = ttk.Combobox(
+            form_frame, width=28, state="readonly",
+            values=tuple(self.category_options),
+        )
+        self.category_combo.grid(
+            row=1, column=1, padx=(0, 15), pady=5, sticky="ew",
         )
 
-        self.category_id_entry = ttk.Entry(form_frame, width=30)
-        self.category_id_entry.grid(
-            row=1,
-            column=1,
-            padx=(0, 15),
-            pady=5,
-            sticky="ew",
+        ttk.Label(form_frame, text="Supplier:").grid(
+            row=1, column=2, padx=(0, 10), pady=5, sticky="w",
         )
-
-        ttk.Label(form_frame, text="Supplier ID:").grid(
-            row=1,
-            column=2,
-            padx=(0, 10),
-            pady=5,
-            sticky="w",
+        self.supplier_combo = ttk.Combobox(
+            form_frame, width=28, state="readonly",
+            values=tuple(self.supplier_options),
         )
-
-        self.supplier_id_entry = ttk.Entry(form_frame, width=30)
-        self.supplier_id_entry.grid(
-            row=1,
-            column=3,
-            padx=(0, 10),
-            pady=5,
-            sticky="ew",
+        self.supplier_combo.grid(
+            row=1, column=3, padx=(0, 10), pady=5, sticky="ew",
         )
 
         ttk.Label(form_frame, text="Cost Price:").grid(
@@ -300,8 +323,8 @@ class ProductFrame(ttk.Frame):
             "id": "ID",
             "sku": "SKU",
             "name": "Name",
-            "category_id": "Category ID",
-            "supplier_id": "Supplier ID",
+            "category_id": "Category",
+            "supplier_id": "Supplier",
             "cost_price": "Cost Price",
             "selling_price": "Selling Price",
             "quantity": "Quantity",
@@ -354,8 +377,12 @@ class ProductFrame(ttk.Frame):
         try:
             sku = self.sku_entry.get().strip()
             name = self.name_entry.get().strip()
-            category_id = int(self.category_id_entry.get().strip())
-            supplier_id = int(self.supplier_id_entry.get().strip())
+            category_id = self.category_options.get(self.category_combo.get().strip())
+            supplier_id = self.supplier_options.get(self.supplier_combo.get().strip())
+            if category_id is None:
+                raise ValueError("Please select a category.")
+            if supplier_id is None:
+                raise ValueError("Please select a supplier.")
             cost_price = float(self.cost_price_entry.get().strip())
             selling_price = float(self.selling_price_entry.get().strip())
             quantity = self.quantity_entry.get().strip()
@@ -392,11 +419,9 @@ class ProductFrame(ttk.Frame):
 
     def refresh_products(self):
         """Reload products and the available inventory-unit catalogue."""
-        self._load_inventory_units()
+        self._load_master_data()
         for item in self.tree.get_children():
             self.tree.delete(item)
-
-        self.service.db.rollback()
 
         products = self.service.get_all_products()
 
@@ -408,8 +433,8 @@ class ProductFrame(ttk.Frame):
                     product[0],
                     product[3],
                     product[4],
-                    product[1],
-                    product[2],
+                    self.category_labels_by_id.get(product[1], "Unknown category"),
+                    self.supplier_labels_by_id.get(product[2], "Unknown supplier"),
                     product[6],
                     product[7],
                     product[8],
@@ -445,11 +470,8 @@ class ProductFrame(ttk.Frame):
         self.name_entry.delete(0, tk.END)
         self.name_entry.insert(0, product[4])
 
-        self.category_id_entry.delete(0, tk.END)
-        self.category_id_entry.insert(0, product[1])
-
-        self.supplier_id_entry.delete(0, tk.END)
-        self.supplier_id_entry.insert(0, product[2])
+        self.category_combo.set(self.category_labels_by_id.get(product[1], ""))
+        self.supplier_combo.set(self.supplier_labels_by_id.get(product[2], ""))
 
         self.cost_price_entry.delete(0, tk.END)
         self.cost_price_entry.insert(0, product[6])
@@ -493,8 +515,12 @@ class ProductFrame(ttk.Frame):
         try:
             sku = self.sku_entry.get().strip()
             name = self.name_entry.get().strip()
-            category_id = int(self.category_id_entry.get().strip())
-            supplier_id = int(self.supplier_id_entry.get().strip())
+            category_id = self.category_options.get(self.category_combo.get().strip())
+            supplier_id = self.supplier_options.get(self.supplier_combo.get().strip())
+            if category_id is None:
+                raise ValueError("Please select a category.")
+            if supplier_id is None:
+                raise ValueError("Please select a supplier.")
             cost_price = float(self.cost_price_entry.get().strip())
             selling_price = float(self.selling_price_entry.get().strip())
             quantity = self.quantity_entry.get().strip()
@@ -574,8 +600,8 @@ class ProductFrame(ttk.Frame):
         """Clear all product form fields."""
         self.sku_entry.delete(0, tk.END)
         self.name_entry.delete(0, tk.END)
-        self.category_id_entry.delete(0, tk.END)
-        self.supplier_id_entry.delete(0, tk.END)
+        self.category_combo.set("")
+        self.supplier_combo.set("")
         self.cost_price_entry.delete(0, tk.END)
         self.selling_price_entry.delete(0, tk.END)
         self.quantity_entry.delete(0, tk.END)

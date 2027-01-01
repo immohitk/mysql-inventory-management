@@ -931,6 +931,257 @@ class PurchaseFinancialService:
                 "invoice_total": invoice_total,
             }
 
+    def prepare_invoice_review(
+        self, lines, header_discounts=None, header_taxes=None,
+        header_charges=None, supplied_invoice_total=None,
+    ):
+        """Calculate an invoice review and produce purchase snapshot payloads.
+
+        Each line is ``{"invoice_amount": ..., "discounts": [...],
+        "taxes": [...]}``. Discount entries use ``name``, optional ``code``,
+        ``type`` (fixed/percentage), and ``value``. Tax entries use ``name``,
+        optional ``code``/``tax_code``/``tax_name``, ``tax_type`` and ``value``;
+        percentage taxes must also provide ``taxable_basis``. Header charges
+        use ``name``, optional ``code``, ``type`` (freight/handling/other),
+        and ``amount``. Line indexes are temporary purchase-item indexes.
+
+        Taxability is never inferred. Percentage header taxes are not allocated;
+        fixed header taxes, discounts and charges use the existing allocation
+        methods. The returned component payload is ready for index-to-ID binding.
+        """
+        if not isinstance(lines, (list, tuple)) or not lines:
+            raise ValueError("At least one invoice line is required.")
+        header_discounts = [] if header_discounts is None else header_discounts
+        header_taxes = [] if header_taxes is None else header_taxes
+        header_charges = [] if header_charges is None else header_charges
+        for name, value in (("header_discounts", header_discounts),
+                            ("header_taxes", header_taxes),
+                            ("header_charges", header_charges)):
+            if not isinstance(value, (list, tuple)):
+                raise ValueError(f"{name} must be a list or tuple.")
+
+        def details(source, label):
+            if not isinstance(source, dict):
+                raise ValueError(f"{label} must be a dictionary.")
+            name = source.get("name")
+            code = source.get("code")
+            if not isinstance(name, str) or not name.strip() or len(name) > 100:
+                raise ValueError(f"{label} requires a name of 1 to 100 characters.")
+            if code is not None and (
+                not isinstance(code, str) or not code.strip() or len(code) > 40
+            ):
+                raise ValueError(f"{label} code must contain 1 to 40 characters.")
+            return name.strip(), code
+
+        def method_for(kind):
+            if kind == "fixed":
+                return "FIXED"
+            if kind == "percentage":
+                return "PERCENTAGE"
+            raise ValueError("Calculation type must be 'fixed' or 'percentage'.")
+
+        amounts, line_discounts, line_tax_inputs = [], [], []
+        line_sequences = [0] * len(lines)
+        header_sequence = 0
+        components = []
+        for index, line in enumerate(lines):
+            if not isinstance(line, dict):
+                raise ValueError(f"Invoice line at position {index} must be a dictionary.")
+            amount = self._validate_decimal(
+                line.get("invoice_amount"), f"invoice amount at position {index}",
+                scale=2, minimum=Decimal("0"),
+            )
+            discounts, taxes = line.get("discounts", []), line.get("taxes", [])
+            charges = line.get("charges", [])
+            if (
+                not isinstance(discounts, (list, tuple))
+                or not isinstance(taxes, (list, tuple))
+                or not isinstance(charges, (list, tuple))
+            ):
+                raise ValueError("Line discounts, taxes and charges must be lists or tuples.")
+            amounts.append(amount)
+            discount_result = self.calculate_line_financials(amount, discounts)
+            line_discounts.append(discount_result)
+            line_tax_inputs.append({"line_id": index, "taxes": taxes})
+            for result in discount_result["discounts"]:
+                source = discounts[result["sequence"] - 1]
+                name, code = details(source, "Line discount")
+                method = method_for(result["type"])
+                line_sequences[index] += 1
+                components.append({
+                    "component_level": "LINE", "component_type": "DISCOUNT",
+                    "component_name_snapshot": name, "component_code_snapshot": code,
+                    "calculation_method": method,
+                    "rate_snapshot": result["value"] if method == "PERCENTAGE" else None,
+                    "amount": result["amount"],
+                    "component_sequence": line_sequences[index],
+                    "purchase_item_index": index,
+                })
+            for charge in charges:
+                name, code = details(charge, "Line charge")
+                charge_amount = self.validate_additional_charge(
+                    charge.get("type"), charge.get("amount")
+                )
+                line_sequences[index] += 1
+                components.append({
+                    "component_level": "LINE", "component_type": "CHARGE",
+                    "component_name_snapshot": name, "component_code_snapshot": code,
+                    "calculation_method": "FIXED", "rate_snapshot": None,
+                    "amount": charge_amount,
+                    "component_sequence": line_sequences[index],
+                    "purchase_item_index": index,
+                })
+
+        header_discount_result = self.calculate_header_discounts(
+            [{"line_id": i, "net_amount": result["net_amount"]}
+             for i, result in enumerate(line_discounts)],
+            header_discounts,
+        )
+        remaining_basis = [result["net_amount"] for result in line_discounts]
+        for result in header_discount_result["discounts"]:
+            source = header_discounts[result["sequence"] - 1]
+            name, code = details(source, "Header discount")
+            method = method_for(result["type"])
+            allocations = []
+            for index, allocated in result["allocations"].items():
+                allocations.append({
+                    "purchase_item_index": index,
+                    "allocation_basis": "NET_MERCHANDISE",
+                    "allocation_basis_amount": remaining_basis[index],
+                    "allocated_amount": allocated,
+                })
+                remaining_basis[index] -= allocated
+            header_sequence += 1
+            components.append({
+                "component_level": "HEADER", "component_type": "DISCOUNT",
+                "component_name_snapshot": name, "component_code_snapshot": code,
+                "calculation_method": method,
+                "rate_snapshot": result["value"] if method == "PERCENTAGE" else None,
+                "amount": result["amount"], "component_sequence": header_sequence,
+                "allocations": allocations,
+            })
+
+        line_tax_result = self.calculate_line_taxes(line_tax_inputs)
+        for line_result in line_tax_result["lines"]:
+            index = line_result["line_id"]
+            source_taxes = line_tax_inputs[index]["taxes"]
+            for result in line_result["taxes"]:
+                source = source_taxes[result["sequence"] - 1]
+                name, code = details(source, "Line tax")
+                method = method_for(result["tax_type"])
+                tax_code = source.get("tax_code", code)
+                tax_name = source.get("tax_name", name)
+                if tax_code is not None and (not isinstance(tax_code, str) or not tax_code.strip() or len(tax_code) > 30):
+                    raise ValueError("Tax code must contain 1 to 30 characters.")
+                if tax_name is not None and (not isinstance(tax_name, str) or not tax_name.strip() or len(tax_name) > 100):
+                    raise ValueError("Tax name must contain 1 to 100 characters.")
+                line_sequences[index] += 1
+                components.append({
+                    "component_level": "LINE", "component_type": "TAX",
+                    "component_name_snapshot": name, "component_code_snapshot": code,
+                    "calculation_method": method,
+                    "rate_snapshot": result["value"] if method == "PERCENTAGE" else None,
+                    "tax_code_snapshot": tax_code, "tax_name_snapshot": tax_name,
+                    "taxable_basis": result["taxable_basis"] if method == "PERCENTAGE" else None,
+                    "amount": result["amount"],
+                    "component_sequence": line_sequences[index],
+                    "purchase_item_index": index,
+                })
+
+        net_lines = header_discount_result["lines"]
+        net_amounts = [line["net_amount"] for line in net_lines]
+        eligible = [{"line_id": i, "eligible_amount": amount}
+                    for i, amount in enumerate(net_amounts)]
+        header_tax_result = self.calculate_header_taxes(eligible, header_taxes)
+        for result in header_tax_result["taxes"]:
+            source = header_taxes[result["sequence"] - 1]
+            name, code = details(source, "Header tax")
+            method = method_for(result["tax_type"])
+            tax_code = source.get("tax_code", code)
+            tax_name = source.get("tax_name", name)
+            if tax_code is not None and (not isinstance(tax_code, str) or not tax_code.strip() or len(tax_code) > 30):
+                raise ValueError("Tax code must contain 1 to 30 characters.")
+            if tax_name is not None and (not isinstance(tax_name, str) or not tax_name.strip() or len(tax_name) > 100):
+                raise ValueError("Tax name must contain 1 to 100 characters.")
+            allocations = [{
+                "purchase_item_index": index,
+                "allocation_basis": "NET_MERCHANDISE",
+                "allocation_basis_amount": net_amounts[index],
+                "allocated_amount": allocated,
+            } for index, allocated in result["allocations"].items()]
+            header_sequence += 1
+            components.append({
+                "component_level": "HEADER", "component_type": "TAX",
+                "component_name_snapshot": name, "component_code_snapshot": code,
+                "calculation_method": method,
+                "rate_snapshot": result["value"] if method == "PERCENTAGE" else None,
+                "tax_code_snapshot": tax_code, "tax_name_snapshot": tax_name,
+                "taxable_basis": result["taxable_basis"] if method == "PERCENTAGE" else None,
+                "amount": result["amount"], "component_sequence": header_sequence,
+                "allocations": allocations,
+            })
+
+        header_charge_result = self.calculate_header_charges(net_lines, header_charges)
+        for result in header_charge_result["charges"]:
+            source = header_charges[result["sequence"] - 1]
+            name, code = details(source, "Header charge")
+            allocations = [{
+                "purchase_item_index": index,
+                "allocation_basis": "NET_MERCHANDISE",
+                "allocation_basis_amount": net_amounts[index],
+                "allocated_amount": allocated,
+            } for index, allocated in result["allocations"].items()]
+            header_sequence += 1
+            components.append({
+                "component_level": "HEADER", "component_type": "CHARGE",
+                "component_name_snapshot": name, "component_code_snapshot": code,
+                "calculation_method": "FIXED", "rate_snapshot": None,
+                "amount": result["amount"], "component_sequence": header_sequence,
+                "allocations": allocations,
+            })
+
+        line_discount_total = sum(
+            (result["total_discount"] for result in line_discounts), Decimal("0.00")
+        )
+        line_charge_total = sum(
+            (
+                component["amount"] for component in components
+                if component["component_level"] == "LINE"
+                and component["component_type"] == "CHARGE"
+            ),
+            Decimal("0.00"),
+        )
+        summary = self.calculate_invoice_total(
+            line_amounts=amounts,
+            line_discounts=line_discount_total,
+            header_discounts=header_discount_result["total_discount"],
+            line_taxes=line_tax_result["total_tax"],
+            header_taxes=header_tax_result["total_tax"],
+            line_charges=line_charge_total,
+            header_charges=header_charge_result["total_charges"],
+            supplied_invoice_total=supplied_invoice_total,
+        )
+        reviewed_lines = []
+        for index, amount in enumerate(amounts):
+            reviewed_lines.append({
+                "purchase_item_index": index,
+                "invoice_amount": amount,
+                "line_discount": line_discounts[index]["total_discount"],
+                "header_discount_allocation": net_lines[index]["total_discount"],
+                "net_merchandise": net_lines[index]["net_amount"],
+                "line_tax": line_tax_result["lines"][index]["total_tax"],
+                "line_charge": sum(
+                    (component["amount"] for component in components
+                     if component["component_level"] == "LINE"
+                     and component["component_type"] == "CHARGE"
+                     and component["purchase_item_index"] == index),
+                    Decimal("0.00"),
+                ),
+                "header_tax_allocation": header_tax_result["lines"][index]["allocated_tax"],
+                "header_charge_allocation": header_charge_result["lines"][index]["allocated_charges"],
+            })
+        return {"summary": summary, "lines": reviewed_lines, "components": components}
+
     def calculate_derived_costs(
         self,
         net_purchase_amount,

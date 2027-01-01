@@ -506,7 +506,17 @@ class PurchaseRepository:
                 allocation_total += allocated_amount
 
             if level == "HEADER" and allocation_total != amount:
-                raise ValueError("Header component allocations must reconcile exactly to the component amount.")
+                unallocated_percentage_tax = (
+                    component_type == "TAX"
+                    and method == "PERCENTAGE"
+                    and taxable_basis is not None
+                    and not normalized_allocations
+                )
+                if not unallocated_percentage_tax:
+                    raise ValueError(
+                        "Header component allocations must reconcile exactly "
+                        "to the component amount."
+                    )
 
             normalized.append((
                 component, amount, rate, taxable_basis,

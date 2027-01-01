@@ -6,8 +6,9 @@ from app.services.supplier_service import SupplierService
 class SupplierFrame(ttk.Frame):
     """Supplier management screen."""
 
-    def __init__(self, parent):
+    def __init__(self, parent, on_master_data_changed=None):
         super().__init__(parent, padding=15)
+        self.on_master_data_changed = on_master_data_changed
 
         self.service = SupplierService()
 
@@ -247,6 +248,8 @@ class SupplierFrame(ttk.Frame):
 
             self.refresh_suppliers()
             self.clear_form()
+            if self.on_master_data_changed:
+                self.on_master_data_changed("suppliers")
 
             messagebox.showinfo(
                 "Success",
@@ -285,6 +288,8 @@ class SupplierFrame(ttk.Frame):
 
             self.refresh_suppliers()
             self.clear_form()
+            if self.on_master_data_changed:
+                self.on_master_data_changed("suppliers")
 
             messagebox.showinfo(
                 "Success",
@@ -322,6 +327,8 @@ class SupplierFrame(ttk.Frame):
 
             self.refresh_suppliers()
             self.clear_form()
+            if self.on_master_data_changed:
+                self.on_master_data_changed("suppliers")
 
             messagebox.showinfo(
                 "Success",

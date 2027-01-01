@@ -2852,6 +2852,155 @@ def validate_purchase_inline_snapshot_immutability_migration(database):
         )
 
 
+
+
+def inspect_indian_gst_purchase_documents_state(database):
+    """Inspect Migration 015 artifacts without modifying the database."""
+    result = run_mysql(database, """
+        SELECT
+            (
+                SELECT COUNT(*)
+                FROM INFORMATION_SCHEMA.TABLES
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND TABLE_NAME IN (
+                      'business_gst_profile',
+                      'purchase_tax_documents',
+                      'purchase_document_item_tax_details'
+                  )
+            ),
+            (
+                SELECT COUNT(*)
+                FROM INFORMATION_SCHEMA.TRIGGERS
+                WHERE TRIGGER_SCHEMA = DATABASE()
+                  AND TRIGGER_NAME IN (
+                      'trg_purchase_tax_documents_no_update',
+                      'trg_purchase_tax_documents_no_delete',
+                      'trg_purchase_document_item_tax_details_no_update',
+                      'trg_purchase_document_item_tax_details_no_delete'
+                  )
+            )
+    """)
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Migration 015 artifact inspection failed: " + result.stderr.strip()
+        )
+    try:
+        table_count, trigger_count = map(
+            int, result.stdout.strip().split("\t")
+        )
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError(
+            "Migration 015 artifact inspection returned an invalid result."
+        ) from exc
+
+    if table_count not in (0, 3) or trigger_count not in (0, 4):
+        raise RuntimeError(
+            "Migration 015 has a partial schema state: "
+            f"tables={table_count}/3, triggers={trigger_count}/4. "
+            "Inspect the database manually before retrying."
+        )
+    if table_count == 0 and trigger_count != 0:
+        raise RuntimeError(
+            "Migration 015 has triggers without its tables. "
+            "Inspect the database manually before retrying."
+        )
+    if table_count == 3 and trigger_count not in (0, 4):
+        raise RuntimeError(
+            "Migration 015 tables exist with incomplete immutability triggers. "
+            "Inspect the database manually before retrying."
+        )
+    return table_count, trigger_count
+
+
+def validate_indian_gst_purchase_documents_migration(database):
+    """Verify the Migration 015 tables, required columns and immutability triggers."""
+    required_columns = {
+        "business_gst_profile": {
+            "gstin", "legal_name", "state_code", "pincode",
+        },
+        "purchase_tax_documents": {
+            "purchase_id", "document_role", "document_type", "issuer_role",
+            "document_number", "document_date", "supplier_gstin_snapshot",
+            "recipient_gstin_snapshot", "place_of_supply_state_code",
+            "reverse_charge_applicable", "rcm_supply_type", "e_invoice_status",
+            "irn", "acknowledgement_number", "acknowledgement_date",
+            "signed_qr_payload",
+        },
+        "purchase_document_item_tax_details": {
+            "purchase_item_id", "purchase_id", "hsn_sac_code",
+            "invoice_description", "invoice_quantity", "invoice_uqc",
+            "invoice_unit_price", "taxable_value",
+        },
+    }
+    expected_triggers = {
+        "trg_purchase_tax_documents_no_update": "UPDATE",
+        "trg_purchase_tax_documents_no_delete": "DELETE",
+        "trg_purchase_document_item_tax_details_no_update": "UPDATE",
+        "trg_purchase_document_item_tax_details_no_delete": "DELETE",
+    }
+    table_names = ", ".join("'" + name + "'" for name in required_columns)
+    trigger_names = ", ".join("'" + name + "'" for name in expected_triggers)
+    column_conditions = " OR ".join(
+        f"(TABLE_NAME = '{table}' AND COLUMN_NAME IN ("
+        + ", ".join("'" + column + "'" for column in columns)
+        + "))"
+        for table, columns in required_columns.items()
+    )
+    trigger_conditions = " OR ".join(
+        f"(TRIGGER_NAME = '{name}' AND EVENT_MANIPULATION = '{event}')"
+        for name, event in expected_triggers.items()
+    )
+    result = run_mysql(database, f"""
+        SELECT
+            (
+                SELECT COUNT(*)
+                FROM INFORMATION_SCHEMA.TABLES
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND TABLE_NAME IN ({table_names})
+            ),
+            (
+                SELECT COUNT(*)
+                FROM INFORMATION_SCHEMA.COLUMNS
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND ({column_conditions})
+            ),
+            (
+                SELECT COUNT(*)
+                FROM INFORMATION_SCHEMA.TRIGGERS
+                WHERE TRIGGER_SCHEMA = DATABASE()
+                  AND TRIGGER_NAME IN ({trigger_names})
+                  AND ACTION_TIMING = 'BEFORE'
+                  AND ({trigger_conditions})
+            )
+    """)
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Migration 015 schema validation failed: " + result.stderr.strip()
+        )
+    try:
+        table_count, column_count, trigger_count = map(
+            int, result.stdout.strip().split("\t")
+        )
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError(
+            "Migration 015 schema validation returned an invalid result."
+        ) from exc
+
+    expected_column_count = sum(map(len, required_columns.values()))
+    if (
+        table_count != len(required_columns)
+        or column_count != expected_column_count
+        or trigger_count != len(expected_triggers)
+    ):
+        raise RuntimeError(
+            "Migration 015 schema validation failed: "
+            f"tables={table_count}/{len(required_columns)}, "
+            f"columns={column_count}/{expected_column_count}, "
+            f"triggers={trigger_count}/{len(expected_triggers)}. "
+            "Migration history was not updated."
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Apply migrations to an isolated test database."
@@ -3035,6 +3184,11 @@ def main():
         "012_purchase_offer_terms_version_snapshot.sql": set(),
         "013_purchase_snapshot_immutability.sql": set(),
         "014_purchase_inline_snapshot_immutability.sql": set(),
+        "015_indian_gst_purchase_documents.sql": {
+            "business_gst_profile",
+            "purchase_tax_documents",
+            "purchase_document_item_tax_details",
+        },
     }
 
     migration_versions = {migration.name for migration in migrations}
@@ -3181,6 +3335,19 @@ def main():
 
         unknown_versions = recorded_versions - migration_versions
 
+        if (
+            "015_indian_gst_purchase_documents.sql" in migration_versions
+            and "015_indian_gst_purchase_documents.sql" not in recorded_versions
+        ):
+            table_count, trigger_count = (
+                inspect_indian_gst_purchase_documents_state(database)
+            )
+            if table_count or trigger_count:
+                parser.error(
+                    "Migration 015 artifacts exist but its version is not recorded. "
+                    "Inspect the database manually before retrying."
+                )
+
         if unknown_versions:
             parser.error(
                 "Unknown migration versions recorded: "
@@ -3275,14 +3442,19 @@ def main():
 
         if result.stdout.strip() == "1":
             if version == "011_supplier_offer_review_history.sql":
+                # A recorded migration is validated as an installed schema.
+                # The legacy source table is mutable and may have been cleaned
+                # up after the one-time backfill, so do not re-run the
+                # historical source-to-history comparison on every startup.
                 validate_supplier_offer_review_history_schema(database)
-                validate_supplier_offer_review_history_backfill(database)
             elif version == "012_purchase_offer_terms_version_snapshot.sql":
                 validate_purchase_offer_terms_snapshot_migration(database)
             elif version == "013_purchase_snapshot_immutability.sql":
                 validate_purchase_snapshot_immutability_migration(database)
             elif version == "014_purchase_inline_snapshot_immutability.sql":
                 validate_purchase_inline_snapshot_immutability_migration(database)
+            elif version == "015_indian_gst_purchase_documents.sql":
+                validate_indian_gst_purchase_documents_migration(database)
 
             print(f"SKIP: {version} already recorded")
             continue
@@ -3345,6 +3517,8 @@ def main():
             validate_purchase_snapshot_immutability_migration(database)
         elif version == "014_purchase_inline_snapshot_immutability.sql":
             validate_purchase_inline_snapshot_immutability_migration(database)
+        elif version == "015_indian_gst_purchase_documents.sql":
+            validate_indian_gst_purchase_documents_migration(database)
 
         # Record success only after the complete SQL file succeeds.
         result = run_mysql(

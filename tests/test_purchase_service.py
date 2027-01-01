@@ -121,6 +121,246 @@ class TestPurchaseServiceTransaction(unittest.TestCase):
 
         service._validate_supplier.assert_not_called()
 
+    def test_invoice_financial_components_reconcile_and_persist_atomically(self):
+        self.service.repository.create_purchase_item.return_value = 202
+        components = [
+            {
+                "component_level": "LINE",
+                "component_type": "TAX",
+                "component_name_snapshot": "IGST",
+                "component_code_snapshot": "IGST",
+                "calculation_method": "PERCENTAGE",
+                "rate_snapshot": Decimal("18"),
+                "tax_code_snapshot": "GST18",
+                "tax_name_snapshot": "Integrated GST",
+                "taxable_basis": Decimal("100.00"),
+                "amount": Decimal("18.00"),
+                "component_sequence": 1,
+                "purchase_item_index": 0,
+            },
+            {
+                "component_level": "HEADER",
+                "component_type": "CHARGE",
+                "component_name_snapshot": "Freight",
+                "component_code_snapshot": "FREIGHT",
+                "calculation_method": "FIXED",
+                "rate_snapshot": None,
+                "amount": Decimal("2.00"),
+                "component_sequence": 1,
+                "allocations": [
+                    {
+                        "purchase_item_index": 0,
+                        "allocation_basis": "NET_MERCHANDISE",
+                        "allocation_basis_amount": Decimal("25.00"),
+                        "allocated_amount": Decimal("2.00"),
+                    }
+                ],
+            },
+        ]
+
+        result = self.service.save_purchase(
+            1,
+            "2026-12-15",
+            [{"product_id": 10, "quantity": 2, "unit_cost": "12.50"}],
+            financial_components=components,
+            supplied_invoice_total=Decimal("45.00"),
+        )
+
+        self.assertEqual(result, 101)
+        self.service.repository.create_purchase.assert_called_once_with(
+            supplier_id=1,
+            purchase_date="2026-12-15",
+            total_amount=Decimal("45.00"),
+        )
+        self.service.repository.persist_purchase_financial_snapshots.assert_called_once_with(
+            purchase_id=101,
+            components=[
+                {
+                    **{
+                        key: value for key, value in components[0].items()
+                        if key != "purchase_item_index"
+                    },
+                    "purchase_item_id": 202,
+                },
+                {
+                    **{
+                        key: value for key, value in components[1].items()
+                        if key != "allocations"
+                    },
+                    "allocations": [
+                        {
+                            "allocation_basis": "NET_MERCHANDISE",
+                            "allocation_basis_amount": Decimal("25.00"),
+                            "allocated_amount": Decimal("2.00"),
+                            "purchase_item_id": 202,
+                        }
+                    ],
+                },
+            ],
+        )
+        self.service.db.commit.assert_called_once_with()
+
+    def test_invoice_financial_reconciliation_rejects_total_mismatch_before_insert(self):
+        with self.assertRaisesRegex(ValueError, "does not match calculated"):
+            self.service.save_purchase(
+                1,
+                "2026-12-15",
+                [{"product_id": 10, "quantity": 2, "unit_cost": "12.50"}],
+                financial_components=[],
+                supplied_invoice_total=Decimal("26.00"),
+            )
+
+        self.service.repository.create_purchase.assert_not_called()
+        self.service.db.rollback.assert_called_once_with()
+
+    def test_invoice_financial_reconciliation_rejects_fractional_cent_component(self):
+        with self.assertRaisesRegex(ValueError, "at most 2 decimal places"):
+            self.service._prepare_invoice_financials(
+                self.purchase["items"],
+                financial_components=[
+                    {
+                        "component_level": "LINE",
+                        "component_type": "TAX",
+                        "amount": Decimal("1.001"),
+                        "purchase_item_index": 0,
+                    }
+                ],
+            )
+
+    def test_invoice_financial_components_reject_invalid_line_index(self):
+        with self.assertRaisesRegex(ValueError, "valid purchase_item_index"):
+            self.service._prepare_invoice_financials(
+                self.purchase["items"],
+                financial_components=[
+                    {
+                        "component_level": "LINE",
+                        "component_type": "TAX",
+                        "amount": Decimal("1.00"),
+                        "purchase_item_index": 3,
+                    }
+                ],
+            )
+
+    def test_header_percentage_tax_can_be_persisted_without_fake_allocations(self):
+        self.service.repository.create_purchase_item.return_value = 202
+        component = {
+            "component_level": "HEADER",
+            "component_type": "TAX",
+            "component_name_snapshot": "IGST",
+            "component_code_snapshot": "IGST",
+            "calculation_method": "PERCENTAGE",
+            "rate_snapshot": Decimal("18"),
+            "tax_code_snapshot": "GST18",
+            "tax_name_snapshot": "Integrated GST",
+            "taxable_basis": Decimal("25.00"),
+            "amount": Decimal("4.50"),
+            "component_sequence": 1,
+            "allocations": [],
+        }
+
+        self.service.save_purchase(
+            1,
+            "2026-12-15",
+            [{"product_id": 10, "quantity": 2, "unit_cost": "12.50"}],
+            financial_components=[component],
+        )
+
+        self.service.repository.persist_purchase_financial_snapshots.assert_called_once_with(
+            purchase_id=101,
+            components=[component],
+        )
+        self.assertEqual(
+            self.service.repository.create_purchase.call_args.kwargs["total_amount"],
+            Decimal("29.50"),
+        )
+
+    def test_invoice_review_inputs_calculate_and_persist_components_atomically(self):
+        self.service.repository.create_purchase_item.return_value = 202
+        invoice_financials = {
+            "lines": [
+                {
+                    "discounts": [
+                        {"name": "Trade discount", "type": "fixed", "value": "5.00"}
+                    ]
+                }
+            ],
+            "header_charges": [
+                {"name": "Freight", "type": "freight", "amount": "2.00"}
+            ],
+            "supplied_invoice_total": "22.00",
+        }
+
+        result = self.service.save_purchase(
+            1,
+            "2026-12-15",
+            [{"product_id": 10, "quantity": 2, "unit_cost": "12.50"}],
+            invoice_financials=invoice_financials,
+        )
+
+        self.assertEqual(result, 101)
+        self.service.repository.create_purchase.assert_called_once_with(
+            supplier_id=1,
+            purchase_date="2026-12-15",
+            total_amount=Decimal("22.00"),
+        )
+        persisted = self.service.repository.persist_purchase_financial_snapshots.call_args.kwargs
+        self.assertEqual(persisted["purchase_id"], 101)
+        self.assertEqual(len(persisted["components"]), 2)
+        self.assertEqual(
+            {component["component_type"] for component in persisted["components"]},
+            {"DISCOUNT", "CHARGE"},
+        )
+        self.assertTrue(
+            all(
+                component.get("purchase_item_id") == 202
+                or all(a["purchase_item_id"] == 202 for a in component.get("allocations", []))
+                for component in persisted["components"]
+            )
+        )
+        self.service.db.commit.assert_called_once_with()
+
+    def test_prepare_invoice_review_uses_purchase_item_amounts(self):
+        result = self.service.prepare_invoice_review(
+            self.purchase["items"],
+            invoice_financials={
+                "lines": [{
+                    "discounts": [
+                        {"name": "Trade discount", "type": "percentage", "value": "10"}
+                    ]
+                }]
+            },
+        )
+
+        self.assertEqual(result["summary"]["merchandise_subtotal"], Decimal("25.00"))
+        self.assertEqual(result["summary"]["line_discounts"], Decimal("2.50"))
+        self.assertEqual(result["summary"]["invoice_total"], Decimal("22.50"))
+        self.assertEqual(result["components"][0]["purchase_item_index"], 0)
+
+    def test_invoice_review_rejects_line_count_mismatch(self):
+        with self.assertRaisesRegex(ValueError, "match the purchase item count"):
+            self.service.prepare_invoice_review(
+                self.purchase["items"],
+                invoice_financials={"lines": []},
+            )
+
+    def test_invoice_review_rejects_attempt_to_override_line_amount(self):
+        with self.assertRaisesRegex(ValueError, "must come from purchase items"):
+            self.service.prepare_invoice_review(
+                self.purchase["items"],
+                invoice_financials={"lines": [{"invoice_amount": "999.00"}]},
+            )
+
+    def test_invoice_review_and_legacy_component_inputs_are_mutually_exclusive(self):
+        with self.assertRaisesRegex(ValueError, "not both"):
+            self.service.save_purchase(
+                1,
+                "2026-12-15",
+                [],
+                financial_components=[],
+                invoice_financials={},
+            )
+        self.service.db.start_transaction.assert_not_called()
+
     def test_package_aware_purchase_does_not_stock_in_ordered_quantity(self):
         self.purchase["items"][0].update({
             "supplier_offer_id": 55,

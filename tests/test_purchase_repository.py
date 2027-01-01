@@ -1,5 +1,6 @@
 
 import unittest
+from decimal import Decimal
 from unittest.mock import MagicMock
 
 from app.db.purchase_repository import PurchaseRepository
@@ -283,6 +284,33 @@ class TestPurchaseRepository(unittest.TestCase):
         allocation_cursor.close.assert_called_once()
         self.assertIn("INSERT INTO purchase_financial_components", self.db.execute.call_args_list[0].args[0])
         self.assertIn("INSERT INTO purchase_financial_component_allocations", self.db.execute.call_args_list[1].args[0])
+
+    def test_persist_financial_snapshots_allows_unallocated_header_percentage_tax_with_explicit_basis(self):
+        component_cursor = MagicMock()
+        component_cursor.lastrowid = 91
+        self.db.execute.return_value = component_cursor
+
+        result = self.repository.persist_purchase_financial_snapshots(
+            5,
+            [{
+                "component_level": "HEADER",
+                "component_type": "TAX",
+                "component_name_snapshot": "Aggregate invoice tax",
+                "calculation_method": "PERCENTAGE",
+                "rate_snapshot": "18.000000",
+                "taxable_basis": "250.00",
+                "amount": "45.00",
+                "component_sequence": 1,
+                "allocations": [],
+            }],
+        )
+
+        self.assertEqual(result, [91])
+        self.db.execute.assert_called_once()
+        query, params = self.db.execute.call_args.args
+        self.assertIn("INSERT INTO purchase_financial_components", query)
+        self.assertEqual(params[9:12], (None, Decimal("250.00000000"), Decimal("45.00")))
+        component_cursor.close.assert_called_once()
 
     def test_persist_financial_snapshots_rejects_unreconciled_allocation_before_writes(self):
         component = {

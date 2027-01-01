@@ -543,6 +543,10 @@ class TestMigrationRunner(unittest.TestCase):
             MagicMock(returncode=0, stdout="", stderr=""),  # Apply 014
             MagicMock(returncode=0, stdout="5", stderr=""),  # 014 trigger validation
             MagicMock(returncode=0, stdout="", stderr=""),  # Record 014
+            MagicMock(returncode=0, stdout="0", stderr=""),  # 015 not recorded
+            MagicMock(returncode=0, stdout="", stderr=""),  # Apply 015
+            MagicMock(returncode=0, stdout="3\t28\t4", stderr=""),  # 015 postflight
+            MagicMock(returncode=0, stdout="", stderr=""),  # Record 015
         ]
 
         with patch(
@@ -573,6 +577,7 @@ class TestMigrationRunner(unittest.TestCase):
                 "012_purchase_offer_terms_version_snapshot.sql",
                 "013_purchase_snapshot_immutability.sql",
                 "014_purchase_inline_snapshot_immutability.sql",
+                "015_indian_gst_purchase_documents.sql",
             ],
         )
 
@@ -591,6 +596,64 @@ class TestMigrationRunner(unittest.TestCase):
         )
         self.assertIn("INFORMATION_SCHEMA.CHECK_CONSTRAINTS", migration_011_schema_sql)
         self.assertIn("INFORMATION_SCHEMA.TRIGGERS", migration_011_schema_sql)
+
+    @patch("database.migrate.validate_supplier_offer_review_history_backfill")
+    @patch("database.migrate.validate_supplier_offer_review_history_schema")
+    @patch(
+        "database.migrate.inspect_supplier_offer_review_history_state",
+        return_value=True,
+    )
+    @patch("database.migrate.run_mysql")
+    def test_recorded_011_validates_schema_without_rechecking_legacy_backfill(
+        self,
+        run_mysql,
+        inspect_state,
+        validate_schema,
+        validate_backfill,
+    ):
+        run_mysql.side_effect = [
+            MagicMock(
+                returncode=0,
+                stdout="inventory_migration_test\tinventory_test_v043@localhost",
+                stderr="",
+            ),
+            MagicMock(
+                returncode=0,
+                stdout=(
+                    "categories\nproducts\npurchase_items\npurchases\n"
+                    "sale_items\nsales\nsuppliers\nschema_migrations\n"
+                    "supplier_offer_review_history\n"
+                ),
+                stderr="",
+            ),
+            MagicMock(
+                returncode=0,
+                stdout=(
+                    "version\tvarchar\t255\tNO\tPRI\t\n"
+                    "applied_at\ttimestamp\t\tNO\t\tCURRENT_TIMESTAMP\n"
+                ),
+                stderr="",
+            ),
+            MagicMock(
+                returncode=0,
+                stdout="011_supplier_offer_review_history.sql\n",
+                stderr="",
+            ),
+            MagicMock(returncode=0, stdout="", stderr=""),  # Ensure history table
+            MagicMock(returncode=0, stdout="1", stderr=""),  # 011 recorded
+        ]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            migration_dir = Path(temp_dir)
+            (migration_dir / "011_supplier_offer_review_history.sql").write_text(
+                "-- Recorded migration fixture\n", encoding="utf-8"
+            )
+            with patch("database.migrate.MIGRATIONS_DIR", migration_dir):
+                self.run_main()
+
+        validate_schema.assert_called_once_with("inventory_migration_test")
+        validate_backfill.assert_not_called()
+        self.assertEqual(run_mysql.call_count, 6)
 
     @patch("database.migrate.validate_supplier_offer_review_history_backfill")
     @patch("database.migrate.validate_supplier_offer_review_history_schema")

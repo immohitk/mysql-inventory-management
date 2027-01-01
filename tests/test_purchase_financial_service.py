@@ -1587,3 +1587,97 @@ class TestPurchaseFinancialService(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPurchaseFinancialInvoiceReview(unittest.TestCase):
+
+    def setUp(self):
+        self.service = PurchaseFinancialService()
+
+    def test_prepare_invoice_review_calculates_components_and_allocations(self):
+        result = self.service.prepare_invoice_review(
+            lines=[
+                {
+                    "invoice_amount": "100.00",
+                    "discounts": [
+                        {"name": "Trade discount", "type": "percentage", "value": "10"}
+                    ],
+                    "taxes": [],
+                    "charges": [
+                        {"name": "Packing", "type": "handling", "amount": "1.00"}
+                    ],
+                },
+                {
+                    "invoice_amount": "50.00",
+                    "discounts": [],
+                    "taxes": [
+                        {
+                            "name": "Line GST", "tax_code": "GST18",
+                            "tax_type": "percentage", "value": "18",
+                            "taxable_basis": "50.00",
+                        }
+                    ],
+                },
+            ],
+            header_discounts=[
+                {"name": "Invoice discount", "type": "fixed", "value": "10.00"}
+            ],
+            header_taxes=[
+                {
+                    "name": "Header cess", "tax_type": "percentage",
+                    "value": "5", "taxable_basis": "100.00",
+                },
+                {"name": "Fixed tax", "tax_type": "fixed", "value": "3.00"},
+            ],
+            header_charges=[
+                {"name": "Freight", "type": "freight", "amount": "4.00"}
+            ],
+            supplied_invoice_total="152.00",
+        )
+
+        self.assertEqual(result["summary"]["merchandise_subtotal"], Decimal("150.00"))
+        self.assertEqual(result["summary"]["line_discounts"], Decimal("10.00"))
+        self.assertEqual(result["summary"]["header_discounts"], Decimal("10.00"))
+        self.assertEqual(result["summary"]["line_taxes"], Decimal("9.00"))
+        self.assertEqual(result["summary"]["header_taxes"], Decimal("8.00"))
+        self.assertEqual(result["summary"]["line_charges"], Decimal("1.00"))
+        self.assertEqual(result["summary"]["total_charges"], Decimal("5.00"))
+        self.assertEqual(result["summary"]["invoice_total"], Decimal("152.00"))
+        self.assertEqual(result["lines"][0]["line_charge"], Decimal("1.00"))
+
+        header_percentage_tax = next(
+            component for component in result["components"]
+            if component["component_level"] == "HEADER"
+            and component["component_type"] == "TAX"
+            and component["calculation_method"] == "PERCENTAGE"
+        )
+        self.assertEqual(header_percentage_tax["taxable_basis"], Decimal("100.00"))
+        self.assertEqual(header_percentage_tax["allocations"], [])
+
+        for component in result["components"]:
+            if component["component_level"] == "HEADER" and component["component_type"] != "TAX":
+                self.assertEqual(
+                    sum((a["allocated_amount"] for a in component["allocations"]), Decimal("0.00")),
+                    component["amount"],
+                )
+
+        self.assertEqual(result["lines"][0]["invoice_amount"], Decimal("100.00"))
+        self.assertEqual(result["lines"][0]["line_discount"], Decimal("10.00"))
+
+    def test_prepare_invoice_review_rejects_percentage_tax_without_explicit_basis(self):
+        with self.assertRaisesRegex(ValueError, "taxable_basis"):
+            self.service.prepare_invoice_review(
+                lines=[{
+                    "invoice_amount": "100.00",
+                    "taxes": [{
+                        "name": "GST", "tax_type": "percentage", "value": "18"
+                    }],
+                }]
+            )
+
+    def test_prepare_invoice_review_rejects_supplied_total_mismatch(self):
+        with self.assertRaisesRegex(ValueError, "does not match calculated"):
+            self.service.prepare_invoice_review(
+                lines=[{"invoice_amount": "100.00"}],
+                supplied_invoice_total="101.00",
+            )

@@ -37,10 +37,16 @@ class MainWindow(tk.Tk):
             pady=(0, 20),
         )
 
-        categories_tab = CategoryFrame(notebook)
-        units_tab = UnitFrame(notebook)
         self.products_tab = ProductFrame(notebook)
-        suppliers_tab = SupplierFrame(notebook)
+        categories_tab = CategoryFrame(
+            notebook, on_master_data_changed=self.refresh_master_data
+        )
+        units_tab = UnitFrame(
+            notebook, on_master_data_changed=self.refresh_master_data
+        )
+        suppliers_tab = SupplierFrame(
+            notebook, on_master_data_changed=self.refresh_master_data
+        )
         purchases_tab = PurchaseFrame(
             notebook,
             on_purchase_saved=self.refresh_products,
@@ -82,8 +88,11 @@ class MainWindow(tk.Tk):
 
     def refresh_products(self):
         """Refresh the products table after a purchase is saved."""
-
         self.products_tab.refresh_products()
+
+    def refresh_master_data(self, changed=None):
+        """Propagate master-data changes to dependent product controls."""
+        self.products_tab.refresh_master_data(changed)
 
 def run_app():
     """Start the application."""

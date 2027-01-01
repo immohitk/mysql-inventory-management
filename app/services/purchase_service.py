@@ -4,6 +4,7 @@ from app.db.connection import DatabaseConnection
 from app.db.purchase_repository import PurchaseRepository
 from app.services.inventory_service import InventoryService
 from app.services.package_content_service import PackageContentService
+from app.services.purchase_financial_service import PurchaseFinancialService
 from app.services.supplier_offer_service import SupplierOfferService
 from app.services.unit_conversion_service import UnitConversionService
 
@@ -636,6 +637,243 @@ class PurchaseService:
 
         return prepared_items
 
+    def _prepare_invoice_financials(
+        self, items, financial_components=None, supplied_invoice_total=None
+    ):
+        """Validate calculated financial components and reconcile invoice total.
+
+        Components use purchase_item_index for line ownership and header
+        allocations. These temporary indexes are rebound to persisted item IDs
+        inside save_purchase's transaction.
+        """
+        if financial_components is None:
+            financial_components = []
+        if not isinstance(financial_components, (list, tuple)):
+            raise ValueError("Financial components must be a list or tuple.")
+
+        line_amounts = []
+        for item in items:
+            amount = item.get("invoice_line_amount")
+            if amount is None:
+                amount = self.calculate_item_subtotal(
+                    item["quantity"], item["unit_cost"]
+                )
+            else:
+                amount = self._validate_invoice_line_amount(amount)
+            line_amounts.append(amount)
+
+        totals = {
+            "line_discounts": Decimal("0.00"),
+            "header_discounts": Decimal("0.00"),
+            "line_taxes": Decimal("0.00"),
+            "header_taxes": Decimal("0.00"),
+            "line_charges": Decimal("0.00"),
+            "header_charges": Decimal("0.00"),
+        }
+
+        for index, component in enumerate(financial_components):
+            if not isinstance(component, dict):
+                raise ValueError(
+                    f"Financial component at position {index} must be a dictionary."
+                )
+            level = component.get("component_level")
+            component_type = component.get("component_type")
+            if level not in {"LINE", "HEADER"}:
+                raise ValueError("component_level must be LINE or HEADER.")
+            if component_type not in {"DISCOUNT", "TAX", "CHARGE"}:
+                raise ValueError(
+                    "component_type must be DISCOUNT, TAX or CHARGE."
+                )
+            if level == "LINE":
+                item_index = component.get("purchase_item_index")
+                if (
+                    not isinstance(item_index, int)
+                    or isinstance(item_index, bool)
+                    or not 0 <= item_index < len(items)
+                ):
+                    raise ValueError(
+                        "Line financial components require a valid purchase_item_index."
+                    )
+                if component.get("allocations"):
+                    raise ValueError(
+                        "Line financial components cannot have allocations."
+                    )
+            else:
+                if component.get("purchase_item_index") is not None:
+                    raise ValueError(
+                        "Header financial components cannot have a purchase_item_index."
+                    )
+                allocations = component.get("allocations", [])
+                if not isinstance(allocations, (list, tuple)):
+                    raise ValueError(
+                        "Header component allocations must be a list or tuple."
+                    )
+                for allocation in allocations:
+                    if not isinstance(allocation, dict):
+                        raise ValueError(
+                            "Each header allocation must be a dictionary."
+                        )
+                    item_index = allocation.get("purchase_item_index")
+                    if (
+                        not isinstance(item_index, int)
+                        or isinstance(item_index, bool)
+                        or not 0 <= item_index < len(items)
+                    ):
+                        raise ValueError(
+                            "Header allocations require a valid purchase_item_index."
+                        )
+
+            amount = component.get("amount")
+            if isinstance(amount, (bool, float)) or amount is None:
+                raise ValueError("Financial component amount must be Decimal-compatible.")
+            try:
+                amount = Decimal(str(amount))
+            except (InvalidOperation, TypeError, ValueError):
+                raise ValueError(
+                    "Financial component amount must be Decimal-compatible."
+                ) from None
+            if not amount.is_finite() or amount < 0:
+                raise ValueError(
+                    "Financial component amount must be finite and non-negative."
+                )
+            scope = "line" if level == "LINE" else "header"
+            suffix = {
+                "DISCOUNT": "discounts",
+                "TAX": "taxes",
+                "CHARGE": "charges",
+            }[component_type]
+            key = f"{scope}_{suffix}"
+            totals[key] += amount
+
+        financial_service = PurchaseFinancialService()
+        invoice_summary = financial_service.calculate_invoice_total(
+            line_amounts=line_amounts,
+            supplied_invoice_total=supplied_invoice_total,
+            **totals,
+        )
+        return invoice_summary["invoice_total"]
+
+    def prepare_invoice_review(self, items, invoice_financials=None):
+        """Prepare a calculated invoice review for the supplied purchase lines.
+
+        ``invoice_financials`` accepts optional ``lines`` (one dictionary per
+        purchase item, each containing discounts, taxes and/or charges), plus
+        ``header_discounts``, ``header_taxes``, ``header_charges`` and an
+        optional ``supplied_invoice_total``. Invoice line amounts always come
+        from the purchase items; callers cannot override them in this payload.
+        """
+        if not isinstance(items, (list, tuple)) or not items:
+            raise ValueError("Purchase must contain at least one item.")
+        if invoice_financials is None:
+            invoice_financials = {}
+        if not isinstance(invoice_financials, dict):
+            raise ValueError("Invoice financials must be a dictionary.")
+
+        allowed_keys = {
+            "lines", "header_discounts", "header_taxes", "header_charges",
+            "supplied_invoice_total",
+        }
+        unknown_keys = set(invoice_financials) - allowed_keys
+        if unknown_keys:
+            raise ValueError(
+                "Unsupported invoice financial fields: "
+                + ", ".join(sorted(str(key) for key in unknown_keys))
+            )
+
+        line_details = invoice_financials.get("lines")
+        if line_details is None:
+            line_details = [{} for _ in items]
+        if not isinstance(line_details, (list, tuple)):
+            raise ValueError("Invoice financial lines must be a list or tuple.")
+        if len(line_details) != len(items):
+            raise ValueError(
+                "Invoice financial lines must match the purchase item count."
+            )
+
+        invoice_lines = []
+        for index, (item, details) in enumerate(zip(items, line_details)):
+            if not isinstance(details, dict):
+                raise ValueError(
+                    f"Invoice financial details for line {index + 1} must be a dictionary."
+                )
+            if "invoice_amount" in details:
+                raise ValueError(
+                    "Invoice amounts must come from purchase items, not invoice financial details."
+                )
+            unsupported = set(details) - {"discounts", "taxes", "charges"}
+            if unsupported:
+                raise ValueError(
+                    f"Unsupported financial fields for line {index + 1}: "
+                    + ", ".join(sorted(str(key) for key in unsupported))
+                )
+            amount = item.get("invoice_line_amount")
+            if amount is None:
+                amount = self.calculate_item_subtotal(
+                    item["quantity"], item["unit_cost"]
+                )
+            else:
+                amount = self._validate_invoice_line_amount(amount)
+            invoice_lines.append({
+                "invoice_amount": amount,
+                "discounts": details.get("discounts", []),
+                "taxes": details.get("taxes", []),
+                "charges": details.get("charges", []),
+            })
+
+        financial_service = PurchaseFinancialService()
+        review = financial_service.prepare_invoice_review(
+            lines=invoice_lines,
+            header_discounts=invoice_financials.get("header_discounts"),
+            header_taxes=invoice_financials.get("header_taxes"),
+            header_charges=invoice_financials.get("header_charges"),
+            supplied_invoice_total=invoice_financials.get("supplied_invoice_total"),
+        )
+
+        # Reuse the existing purchase-level reconciliation guard so both the
+        # calculated total and the exact snapshot payload are checked before
+        # the purchase header or lines are inserted.
+        reconciled_total = self._prepare_invoice_financials(
+            items,
+            financial_components=review["components"],
+            supplied_invoice_total=review["summary"]["invoice_total"],
+        )
+        if reconciled_total != review["summary"]["invoice_total"]:
+            raise ValueError("Invoice review total does not reconcile with purchase totals.")
+        return review
+
+    @staticmethod
+    def _bind_financial_components_to_purchase_items(
+        financial_components, purchase_item_ids
+    ):
+        """Replace temporary line indexes with IDs created in the transaction."""
+        bound = []
+        for component in financial_components or []:
+            persisted = {
+                key: value
+                for key, value in component.items()
+                if key not in {"purchase_item_index", "allocations"}
+            }
+            if component["component_level"] == "LINE":
+                persisted["purchase_item_id"] = purchase_item_ids[
+                    component["purchase_item_index"]
+                ]
+            else:
+                persisted["allocations"] = [
+                    {
+                        **{
+                            key: value
+                            for key, value in allocation.items()
+                            if key != "purchase_item_index"
+                        },
+                        "purchase_item_id": purchase_item_ids[
+                            allocation["purchase_item_index"]
+                        ],
+                    }
+                    for allocation in component.get("allocations", [])
+                ]
+            bound.append(persisted)
+        return bound
+
     def _validate_currency_code(self, currency_code):
         """Validate an explicitly supplied three-letter currency code.
 
@@ -681,9 +919,17 @@ class PurchaseService:
         }
 
     def save_purchase(
-        self, supplier_id, purchase_date, items, currency_code=None
+        self, supplier_id, purchase_date, items, currency_code=None,
+        financial_components=None, supplied_invoice_total=None,
+        invoice_financials=None,
     ):
         """Create a purchase and update stock atomically."""
+        if invoice_financials is not None and (
+            financial_components is not None or supplied_invoice_total is not None
+        ):
+            raise ValueError(
+                "Use invoice_financials or legacy financial_components, not both."
+            )
         self.db.start_transaction()
 
         try:
@@ -693,6 +939,19 @@ class PurchaseService:
                 items,
                 currency_code=currency_code,
             )
+
+            if invoice_financials is not None:
+                invoice_review = self.prepare_invoice_review(
+                    purchase["items"], invoice_financials=invoice_financials
+                )
+                purchase["total_amount"] = invoice_review["summary"]["invoice_total"]
+                financial_components = invoice_review["components"]
+            elif financial_components is not None or supplied_invoice_total is not None:
+                purchase["total_amount"] = self._prepare_invoice_financials(
+                    purchase["items"],
+                    financial_components=financial_components,
+                    supplied_invoice_total=supplied_invoice_total,
+                )
 
             purchase_id = self.repository.create_purchase(
                 supplier_id=purchase["supplier_id"],
@@ -710,6 +969,7 @@ class PurchaseService:
                     "Could not persist purchase supplier identity snapshot."
                 )
 
+            purchase_item_ids = []
             for item in purchase["items"]:
                 purchase_item_id = self.repository.create_purchase_item(
                     purchase_id=purchase_id,
@@ -719,6 +979,7 @@ class PurchaseService:
                     subtotal=item["subtotal"],
                 )
 
+                purchase_item_ids.append(purchase_item_id)
                 package_aware = "package_snapshot_data" in item
                 identity_snapshot_keys = (
                     "product_sku_snapshot",
@@ -788,6 +1049,15 @@ class PurchaseService:
                         product_id=item["product_id"],
                         quantity=item["quantity"],
                     )
+
+            if financial_components:
+                bound_components = self._bind_financial_components_to_purchase_items(
+                    financial_components, purchase_item_ids
+                )
+                self.repository.persist_purchase_financial_snapshots(
+                    purchase_id=purchase_id,
+                    components=bound_components,
+                )
 
             self.db.commit()
 

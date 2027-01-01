@@ -7,8 +7,9 @@ from app.services.unit_service import UnitService
 class UnitFrame(ttk.Frame):
     """Manage explicit count, mass, and volume units."""
 
-    def __init__(self, parent):
+    def __init__(self, parent, on_master_data_changed=None):
         super().__init__(parent, padding=15)
+        self.on_master_data_changed = on_master_data_changed
         self.service = UnitService()
         self._build_ui()
 
@@ -30,7 +31,7 @@ class UnitFrame(ttk.Frame):
         self.code_entry = ttk.Entry(form, width=16)
         self.code_entry.grid(row=0, column=3, padx=(0, 15), pady=5, sticky="ew")
 
-        ttk.Label(form, text="Dimension:").grid(row=0, column=4, padx=(0, 8), pady=5)
+        ttk.Label(form, text="Measurement Type:").grid(row=0, column=4, padx=(0, 8), pady=5)
         self.type_combo = ttk.Combobox(
             form,
             state="readonly",
@@ -61,7 +62,7 @@ class UnitFrame(ttk.Frame):
             ("id", "ID", 70),
             ("name", "Name", 220),
             ("code", "Code", 140),
-            ("unit_type", "Dimension", 140),
+            ("unit_type", "Measurement Type", 140),
         ):
             self.tree.heading(column, text=heading)
             self.tree.column(column, width=width, anchor="center")
@@ -78,6 +79,8 @@ class UnitFrame(ttk.Frame):
             self.name_entry.delete(0, tk.END)
             self.code_entry.delete(0, tk.END)
             self.refresh_units()
+            if self.on_master_data_changed:
+                self.on_master_data_changed("units")
             messagebox.showinfo("Success", "Inventory unit added successfully.")
         except Exception as error:
             messagebox.showerror("Unit Could Not Be Added", str(error))

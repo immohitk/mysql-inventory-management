@@ -31,7 +31,21 @@ def make_frame():
     frame.service = MagicMock()
     frame._show_package_quantity_dialog = MagicMock(return_value=3)
     frame.service.calculate_item_subtotal.return_value = Decimal("73.50")
-    frame.service.calculate_total.return_value = Decimal("73.50")
+    frame.service.calculate_total.return_value = Decimal("75.00")
+    frame.service.prepare_invoice_review.return_value = {
+        "summary": {
+            "merchandise_subtotal": Decimal("75.00"),
+            "total_discounts": Decimal("0.00"),
+            "total_taxes": Decimal("0.00"),
+            "total_charges": Decimal("0.00"),
+            "net_merchandise": Decimal("75.00"),
+            "invoice_total": Decimal("75.00"),
+        },
+        "lines": [],
+        "components": [],
+    }
+    frame.invoice_financials = {}
+    frame.invoice_review = None
     frame.service.supplier_offers.get_approved_active_offers_by_supplier.return_value = [
         sample_offer()
     ]
@@ -42,8 +56,11 @@ def make_frame():
     frame.quantity_var = MagicMock()
     frame.quantity_var.get.return_value = ""
     frame.unit_cost_var = MagicMock()
+    frame.invoice_line_amount_var = MagicMock()
+    frame.invoice_line_amount_var.get.return_value = "75.00"
     frame.items_tree = MagicMock()
     frame.total_label = MagicMock()
+    frame.review_label = MagicMock()
     frame.offer_status_label = MagicMock()
     return frame
 
@@ -116,6 +133,7 @@ def test_add_item_carries_supplier_offer_and_package_identity_and_locks_supplier
     assert frame.items[0]["supplier_offer_id"] == 91
     assert frame.items[0]["package_specification_id"] == 31
     assert frame.items[0]["unit_cost"] == Decimal("24.50")
+    assert frame.items[0]["invoice_line_amount"] == Decimal("75.00")
     frame._show_package_quantity_dialog.assert_called_once_with(
         11, 31, "Carton of 6", Decimal("2.0000"), Decimal("24.50")
     )
@@ -123,11 +141,43 @@ def test_add_item_carries_supplier_offer_and_package_identity_and_locks_supplier
         (("3",),),
         (("",),),
     ]
+    frame.invoice_line_amount_var.set.assert_called_once_with("")
     frame.supplier_combo.configure.assert_called_once_with(state="disabled")
     frame.items_tree.insert.assert_called_once()
+    assert frame.items_tree.insert.call_args.kwargs["values"][-1] == "₹75.00"
+    frame.total_label.config.assert_called_once_with(text="Invoice Total: ₹75.00")
+    frame.service.prepare_invoice_review.assert_called_once_with(
+        frame.items, invoice_financials={}
+    )
 
 
+def test_add_item_rejects_missing_supplier_invoice_line_amount():
+    frame = make_frame()
+    frame.invoice_line_amount_var.get.return_value = ""
 
+    with patch("app.gui.purchases.messagebox.showerror") as showerror:
+        frame.add_item()
+
+    assert frame.items == []
+    frame.supplier_combo.configure.assert_not_called()
+    showerror.assert_called_once_with(
+        "Invalid Item",
+        "Enter the invoice line amount exactly as recorded on the supplier invoice.",
+    )
+
+
+def test_add_item_rejects_invoice_line_amount_with_more_than_two_decimals():
+    frame = make_frame()
+    frame.invoice_line_amount_var.get.return_value = "75.005"
+
+    with patch("app.gui.purchases.messagebox.showerror") as showerror:
+        frame.add_item()
+
+    assert frame.items == []
+    showerror.assert_called_once_with(
+        "Invalid Item",
+        "Invoice line amount supports at most two decimal places.",
+    )
 
 def test_add_item_reuses_confirmed_quantity_without_reopening_dialog():
     frame = make_frame()
@@ -252,6 +302,7 @@ def test_reset_purchase_clears_only_unsaved_form_state():
     frame.product_combo.set.assert_called_once_with("Select Offer")
     frame.quantity_var.set.assert_called_once_with("")
     frame.unit_cost_var.set.assert_called_once_with("")
+    frame.invoice_line_amount_var.set.assert_called_once_with("")
     frame.service.save_purchase.assert_not_called()
 
 
@@ -266,3 +317,57 @@ def test_reset_purchase_cancel_preserves_current_lines():
     assert frame.items == [existing_line]
     frame.items_tree.delete.assert_not_called()
     frame.supplier_combo.configure.assert_not_called()
+
+
+def test_refresh_invoice_review_displays_separate_financial_totals():
+    frame = make_frame()
+    frame.items = [{"invoice_line_amount": Decimal("100.00")}]
+    frame.invoice_financials = {
+        "header_discounts": [{"name": "Trade discount", "type": "fixed", "value": Decimal("10.00")}],
+    }
+    frame.service.prepare_invoice_review.return_value["summary"].update({
+        "merchandise_subtotal": Decimal("100.00"),
+        "total_discounts": Decimal("10.00"),
+        "total_taxes": Decimal("16.20"),
+        "total_charges": Decimal("50.00"),
+        "net_merchandise": Decimal("90.00"),
+        "invoice_total": Decimal("156.20"),
+    })
+
+    review = frame._refresh_invoice_review()
+
+    assert review is frame.invoice_review
+    frame.service.prepare_invoice_review.assert_called_once_with(
+        frame.items, invoice_financials=frame.invoice_financials
+    )
+    frame.total_label.config.assert_called_once_with(
+        text="Invoice Total: ₹156.20"
+    )
+    assert "Discounts: ₹10.00" in frame.review_label.config.call_args.kwargs["text"]
+    assert "Taxes: ₹16.20" in frame.review_label.config.call_args.kwargs["text"]
+    assert "Charges: ₹50.00" in frame.review_label.config.call_args.kwargs["text"]
+
+
+def test_save_purchase_passes_invoice_financials_to_service():
+    frame = make_frame()
+    frame._get_selected_supplier_id = MagicMock(return_value=7)
+    frame.items = [{"product_id": 11, "invoice_line_amount": Decimal("75.00")}]
+    frame.invoice_financials = {
+        "header_charges": [{"name": "Freight", "type": "freight", "amount": Decimal("5.00")}],
+    }
+    frame.service.save_purchase.return_value = 123
+    frame.on_purchase_saved = None
+    frame._reset_form = MagicMock()
+    frame._load_purchase_history = MagicMock()
+
+    with patch("app.gui.purchases.messagebox.showinfo"):
+        frame.save_purchase()
+
+    frame.service.save_purchase.assert_called_once_with(
+        supplier_id=7,
+        purchase_date=frame.service.save_purchase.call_args.kwargs["purchase_date"],
+        items=frame.items,
+        invoice_financials=frame.invoice_financials,
+    )
+    frame._reset_form.assert_called_once()
+    frame._load_purchase_history.assert_called_once()
