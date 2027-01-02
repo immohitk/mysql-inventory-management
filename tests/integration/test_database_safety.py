@@ -38,6 +38,37 @@ class TestIntegrationDatabaseSafety(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "INVENTORY_TEST_DATABASE"):
                 connect_test_database()
 
+    def test_rejects_non_integration_migration_database_name(self):
+        database = "inventory_migration_v0455_test"
+        with patch.dict(
+            os.environ,
+            {
+                "RUN_MYSQL_INTEGRATION_TESTS": "1",
+                "INVENTORY_TEST_DATABASE": database,
+                "INVENTORY_TEST_DATABASE_CONFIRM": database,
+                "INVENTORY_TEST_DATABASE_DISPOSABLE": database,
+            },
+            clear=True,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "inventory_migration_integration_"):
+                connect_test_database()
+
+    def test_rejects_application_database_even_in_integration_namespace(self):
+        database = "inventory_migration_integration_gui"
+        with patch.dict(
+            os.environ,
+            {
+                "RUN_MYSQL_INTEGRATION_TESTS": "1",
+                "INVENTORY_TEST_DATABASE": database,
+                "INVENTORY_TEST_DATABASE_CONFIRM": database,
+                "INVENTORY_TEST_DATABASE_DISPOSABLE": database,
+                "DB_NAME": database,
+            },
+            clear=True,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "distinct from DB_NAME"):
+                connect_test_database()
+
     def test_rejects_database_outside_test_namespace(self):
         with patch.dict(
             os.environ,
@@ -55,7 +86,7 @@ class TestIntegrationDatabaseSafety(unittest.TestCase):
             os.environ,
             {
                 "RUN_MYSQL_INTEGRATION_TESTS": "1",
-                "INVENTORY_TEST_DATABASE": "inventory_migration_test",
+                "INVENTORY_TEST_DATABASE": "inventory_migration_integration_test",
             },
             clear=True,
         ):
@@ -69,8 +100,8 @@ class TestIntegrationDatabaseSafety(unittest.TestCase):
             os.environ,
             {
                 "RUN_MYSQL_INTEGRATION_TESTS": "1",
-                "INVENTORY_TEST_DATABASE": "inventory_migration_test",
-                "INVENTORY_TEST_DATABASE_CONFIRM": "inventory_migration_other",
+                "INVENTORY_TEST_DATABASE": "inventory_migration_integration_test",
+                "INVENTORY_TEST_DATABASE_CONFIRM": "inventory_migration_integration_other",
             },
             clear=True,
         ):
@@ -85,9 +116,9 @@ class TestIntegrationDatabaseSafety(unittest.TestCase):
             os.environ,
             {
                 "RUN_MYSQL_INTEGRATION_TESTS": "1",
-                "INVENTORY_TEST_DATABASE": "inventory_migration_test",
-                "INVENTORY_TEST_DATABASE_CONFIRM": "inventory_migration_test",
-                "INVENTORY_TEST_DATABASE_DISPOSABLE": "inventory_migration_test",
+                "INVENTORY_TEST_DATABASE": "inventory_migration_integration_test",
+                "INVENTORY_TEST_DATABASE_CONFIRM": "inventory_migration_integration_test",
+                "INVENTORY_TEST_DATABASE_DISPOSABLE": "inventory_migration_integration_test",
             },
             clear=True,
         ):
@@ -152,9 +183,9 @@ class TestIntegrationDatabaseSafety(unittest.TestCase):
             os.environ,
             {
                 "RUN_MYSQL_INTEGRATION_TESTS": "1",
-                "INVENTORY_TEST_DATABASE": "inventory_migration_test",
-                "INVENTORY_TEST_DATABASE_CONFIRM": "inventory_migration_test",
-                "INVENTORY_TEST_DATABASE_DISPOSABLE": "inventory_migration_test",
+                "INVENTORY_TEST_DATABASE": "inventory_migration_integration_test",
+                "INVENTORY_TEST_DATABASE_CONFIRM": "inventory_migration_integration_test",
+                "INVENTORY_TEST_DATABASE_DISPOSABLE": "inventory_migration_integration_test",
                 "INVENTORY_TEST_DB_USER": "test_user",
                 "INVENTORY_TEST_DB_PORT": "not-a-port",
             },
@@ -173,9 +204,9 @@ class TestIntegrationDatabaseSafety(unittest.TestCase):
                     os.environ,
                     {
                         "RUN_MYSQL_INTEGRATION_TESTS": "1",
-                        "INVENTORY_TEST_DATABASE": "inventory_migration_test",
-                        "INVENTORY_TEST_DATABASE_CONFIRM": "inventory_migration_test",
-                        "INVENTORY_TEST_DATABASE_DISPOSABLE": "inventory_migration_test",
+                        "INVENTORY_TEST_DATABASE": "inventory_migration_integration_test",
+                        "INVENTORY_TEST_DATABASE_CONFIRM": "inventory_migration_integration_test",
+                        "INVENTORY_TEST_DATABASE_DISPOSABLE": "inventory_migration_integration_test",
                         "INVENTORY_TEST_DB_USER": "test_user",
                         "INVENTORY_TEST_DB_PORT": port,
                     },
@@ -193,8 +224,8 @@ class TestIntegrationDatabaseSafety(unittest.TestCase):
             os.environ,
             {
                 "RUN_MYSQL_INTEGRATION_TESTS": "1",
-                "INVENTORY_TEST_DATABASE": "inventory_migration_test",
-                "INVENTORY_TEST_DATABASE_CONFIRM": "inventory_migration_test",
+                "INVENTORY_TEST_DATABASE": "inventory_migration_integration_test",
+                "INVENTORY_TEST_DATABASE_CONFIRM": "inventory_migration_integration_test",
                 "INVENTORY_TEST_DB_USER": "inventory_test_user",
             },
             clear=True,
@@ -214,9 +245,9 @@ class TestIntegrationDatabaseSafety(unittest.TestCase):
             os.environ,
             {
                 "RUN_MYSQL_INTEGRATION_TESTS": "1",
-                "INVENTORY_TEST_DATABASE": "inventory_migration_test",
-                "INVENTORY_TEST_DATABASE_CONFIRM": "inventory_migration_test",
-                "INVENTORY_TEST_DATABASE_DISPOSABLE": "inventory_migration_other",
+                "INVENTORY_TEST_DATABASE": "inventory_migration_integration_test",
+                "INVENTORY_TEST_DATABASE_CONFIRM": "inventory_migration_integration_test",
+                "INVENTORY_TEST_DATABASE_DISPOSABLE": "inventory_migration_integration_other",
                 "INVENTORY_TEST_DB_USER": "inventory_test_user",
             },
             clear=True,
@@ -246,13 +277,13 @@ class TestIntegrationDatabaseSafety(unittest.TestCase):
                     {
                         "RUN_MYSQL_INTEGRATION_TESTS": "1",
                         "INVENTORY_TEST_DATABASE": (
-                            "inventory_migration_test"
+                            "inventory_migration_integration_test"
                         ),
                         "INVENTORY_TEST_DATABASE_CONFIRM": (
-                            "inventory_migration_test"
+                            "inventory_migration_integration_test"
                         ),
                         "INVENTORY_TEST_DATABASE_DISPOSABLE": (
-                            "inventory_migration_test"
+                            "inventory_migration_integration_test"
                         ),
                         "INVENTORY_TEST_DB_USER": username,
                     },

@@ -169,3 +169,28 @@ class SupplierOfferRepository:
             return cursor.fetchone()
         finally:
             cursor.close()
+
+    def list_for_management(self):
+        """List offers with related names and their current review status."""
+        cursor = self.db.execute(
+            """SELECT offer.id, offer.supplier_id, supplier.name,
+                      offer.product_id, product.sku, product.name,
+                      offer.package_specification_id, package_specification.name,
+                      offer.minimum_order_quantity, offer.purchase_price,
+                      offer.is_active, offer.terms_version,
+                      (SELECT history.review_status
+                       FROM supplier_offer_review_history history
+                       WHERE history.supplier_offer_id = offer.id
+                         AND history.terms_version = offer.terms_version
+                       ORDER BY history.id DESC LIMIT 1) AS review_status
+               FROM supplier_offers offer
+               JOIN suppliers supplier ON supplier.id = offer.supplier_id
+               JOIN products product ON product.id = offer.product_id
+               JOIN package_specifications package_specification
+                 ON package_specification.id = offer.package_specification_id
+               ORDER BY offer.id DESC"""
+        )
+        try:
+            return cursor.fetchall()
+        finally:
+            cursor.close()

@@ -6,7 +6,7 @@ import re
 import mysql.connector
 
 
-DATABASE_PATTERN = re.compile(r"inventory_migration_[A-Za-z0-9_]+\Z")
+DATABASE_PATTERN = re.compile(r"inventory_migration_integration_[A-Za-z0-9_]+\Z")
 
 REQUIRED_MIGRATIONS = {
     "001_create_base_procurement_tables.sql",
@@ -223,13 +223,20 @@ def connect_test_database():
     if not DATABASE_PATTERN.fullmatch(database):
         raise RuntimeError(
             "INVENTORY_TEST_DATABASE must use the "
-            "inventory_migration_<test_name> namespace."
+            "inventory_migration_integration_<run_name> namespace."
         )
 
     if approved_database != database:
         raise RuntimeError(
             "INVENTORY_TEST_DATABASE_CONFIRM must exactly match "
             "INVENTORY_TEST_DATABASE."
+        )
+
+    application_database = os.environ.get("DB_NAME", "inventory_db").strip()
+    if database == application_database:
+        raise RuntimeError(
+            "Integration tests must use a database distinct from DB_NAME; "
+            "the application/GUI database cannot be used for integration tests."
         )
 
     disposable_approval = os.environ.get(

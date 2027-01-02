@@ -3,6 +3,8 @@ from tkinter import ttk, messagebox
 
 from app.services.unit_service import UnitService
 
+from app.gui.theme import add_page_header
+
 
 class UnitFrame(ttk.Frame):
     """Manage explicit count, mass, and volume units."""
@@ -14,11 +16,11 @@ class UnitFrame(ttk.Frame):
         self._build_ui()
 
     def _build_ui(self):
-        ttk.Label(
+        add_page_header(
             self,
-            text="Inventory Units",
-            font=("Segoe UI", 16, "bold"),
-        ).pack(anchor="w", pady=(0, 15))
+            "Measurement Units",
+            "Define the count, mass and volume units used by products, packages and receipts.",
+        )
 
         form = ttk.LabelFrame(self, text="Add Unit", padding=10)
         form.pack(fill="x", pady=(0, 15))
@@ -41,7 +43,7 @@ class UnitFrame(ttk.Frame):
         self.type_combo.grid(row=0, column=5, padx=(0, 15), pady=5)
         self.type_combo.set("COUNT")
 
-        ttk.Button(form, text="Add Unit", command=self.add_unit).grid(
+        ttk.Button(form, text="Add Unit", command=self.add_unit, style="Primary.TButton").grid(
             row=0, column=6, padx=5, pady=5
         )
         ttk.Button(form, text="Refresh", command=self.refresh_units).grid(
@@ -57,6 +59,7 @@ class UnitFrame(ttk.Frame):
             table,
             columns=("id", "name", "code", "unit_type"),
             show="headings",
+            height=10,
         )
         for column, heading, width in (
             ("id", "ID", 70),
@@ -66,7 +69,25 @@ class UnitFrame(ttk.Frame):
         ):
             self.tree.heading(column, text=heading)
             self.tree.column(column, width=width, anchor="center")
-        self.tree.pack(fill="both", expand=True)
+        vertical_scrollbar = ttk.Scrollbar(
+            table,
+            orient="vertical",
+            command=self.tree.yview,
+        )
+        horizontal_scrollbar = ttk.Scrollbar(
+            table,
+            orient="horizontal",
+            command=self.tree.xview,
+        )
+        self.tree.configure(
+            yscrollcommand=vertical_scrollbar.set,
+            xscrollcommand=horizontal_scrollbar.set,
+        )
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        vertical_scrollbar.grid(row=0, column=1, sticky="ns")
+        horizontal_scrollbar.grid(row=1, column=0, sticky="ew")
+        table.rowconfigure(0, weight=1)
+        table.columnconfigure(0, weight=1)
         self.refresh_units()
 
     def add_unit(self):

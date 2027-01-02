@@ -3,6 +3,8 @@ from tkinter import messagebox, ttk
 
 from app.services.category_service import CategoryService
 
+from app.gui.theme import add_page_header
+
 
 class CategoryFrame(ttk.Frame):
     """Display the category management screen."""
@@ -17,12 +19,11 @@ class CategoryFrame(ttk.Frame):
         self.refresh_categories()
 
     def _build_ui(self):
-        title = ttk.Label(
+        add_page_header(
             self,
-            text="Categories",
-            font=("Segoe UI", 16, "bold"),
+            "Categories",
+            "Group related products so your catalogue stays organised and easy to maintain.",
         )
-        title.pack(anchor="w", pady=(0, 15))
 
         form_frame = ttk.LabelFrame(
             self,
@@ -88,8 +89,9 @@ class CategoryFrame(ttk.Frame):
 
         ttk.Button(
             button_frame,
-            text="Add",
+            text="Add Category",
             command=self.add_category,
+            style="Primary.TButton",
         ).pack(side="left", padx=(0, 5))
 
         ttk.Button(
@@ -125,6 +127,7 @@ class CategoryFrame(ttk.Frame):
             table_frame,
             columns=columns,
             show="headings",
+            height=10,
         )
 
         self.tree.heading("id", text="ID")
@@ -135,26 +138,25 @@ class CategoryFrame(ttk.Frame):
         self.tree.column("name", width=200, anchor="center")
         self.tree.column("description", width=400, anchor="center")
 
-        scrollbar = ttk.Scrollbar(
+        vertical_scrollbar = ttk.Scrollbar(
             table_frame,
             orient="vertical",
             command=self.tree.yview,
         )
-
+        horizontal_scrollbar = ttk.Scrollbar(
+            table_frame,
+            orient="horizontal",
+            command=self.tree.xview,
+        )
         self.tree.configure(
-            yscrollcommand=scrollbar.set,
+            yscrollcommand=vertical_scrollbar.set,
+            xscrollcommand=horizontal_scrollbar.set,
         )
-
-        self.tree.pack(
-            side="left",
-            fill="both",
-            expand=True,
-        )
-
-        scrollbar.pack(
-            side="right",
-            fill="y",
-        )
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        vertical_scrollbar.grid(row=0, column=1, sticky="ns")
+        horizontal_scrollbar.grid(row=1, column=0, sticky="ew")
+        table_frame.rowconfigure(0, weight=1)
+        table_frame.columnconfigure(0, weight=1)
 
         self.tree.bind(
             "<<TreeviewSelect>>",

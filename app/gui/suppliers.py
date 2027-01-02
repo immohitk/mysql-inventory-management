@@ -2,6 +2,8 @@ from tkinter import ttk, messagebox
 
 from app.services.supplier_service import SupplierService
 
+from app.gui.theme import add_page_header
+
 
 class SupplierFrame(ttk.Frame):
     """Supplier management screen."""
@@ -16,12 +18,11 @@ class SupplierFrame(ttk.Frame):
         self.refresh_suppliers()
 
     def _build_ui(self):
-        title = ttk.Label(
+        add_page_header(
             self,
-            text="Suppliers",
-            font=("Segoe UI", 16, "bold"),
+            "Suppliers",
+            "Maintain supplier contact details used throughout procurement and purchasing.",
         )
-        title.pack(anchor="w", pady=(0, 15))
 
         form_frame = ttk.LabelFrame(
             self,
@@ -109,8 +110,9 @@ class SupplierFrame(ttk.Frame):
 
         ttk.Button(
             button_frame,
-            text="Add",
+            text="Add Supplier",
             command=self.add_supplier,
+            style="Primary.TButton",
         ).pack(side="left", padx=(0, 5))
 
         ttk.Button(
@@ -152,6 +154,7 @@ class SupplierFrame(ttk.Frame):
             table_frame,
             columns=columns,
             show="headings",
+            height=10,
         )
 
         headings = {

@@ -117,6 +117,42 @@ class TestSupplierOfferApproval(unittest.TestCase):
 
         self.assertEqual(validate_review(review), [])
 
+    def test_invalid_runtime_types_are_reported_without_crashing(self):
+        evidence = SupplierOfferEvidence(123, "Quote", "MOQ")
+        review = SupplierOfferReview(
+            evidence=evidence,
+            decision=[],
+            reviewer=123,
+        )
+        self.assertEqual(validate_review(review), ["invalid_decision"])
+
+        approved = SupplierOfferReview(
+            evidence=evidence,
+            decision="APPROVED",
+            reviewer="Reviewer 1",
+        )
+        self.assertEqual(validate_review(approved), ["package_evidence"])
+
+    def test_evidence_and_review_fields_enforce_database_lengths(self):
+        evidence = SupplierOfferEvidence("P" * 501, "Quote", "MOQ")
+        review = SupplierOfferReview(
+            evidence=evidence,
+            decision="APPROVED",
+            reviewer="R" * 101,
+            review_notes="N" * 1001,
+        )
+        self.assertEqual(
+            validate_review(review),
+            ["reviewer", "package_evidence", "review_notes"],
+        )
+
+    def test_non_string_evidence_is_missing(self):
+        evidence = SupplierOfferEvidence(None, 42, "MOQ")
+        self.assertEqual(
+            missing_evidence(evidence),
+            ["package_evidence", "price_evidence"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

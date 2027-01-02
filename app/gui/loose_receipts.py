@@ -7,6 +7,8 @@ from app.services.loose_unit_receipt_service import LooseUnitReceiptService
 from app.services.product_service import ProductService
 from app.services.unit_service import UnitService
 
+from app.gui.theme import add_page_header, polish_combobox
+
 
 class LooseReceiptFrame(ttk.Frame):
     """Receive explicit loose quantities directly into inventory."""
@@ -28,21 +30,12 @@ class LooseReceiptFrame(ttk.Frame):
         self.bind("<Destroy>", self._on_destroy)
 
     def _build_ui(self):
-        ttk.Label(
+        add_page_header(
             self,
-            text="Loose-Unit Receipts",
-            font=("Segoe UI", 16, "bold"),
-        ).pack(anchor="w", pady=(0, 8))
-
-        ttk.Label(
-            self,
-            text=(
-                "Receive an explicitly measured quantity directly into "
-                "a product's inventory unit. No package specification "
-                "is required."
-            ),
-            wraplength=850,
-        ).pack(anchor="w", pady=(0, 15))
+            "Loose Receipts",
+            "Receive an explicitly measured quantity directly into a product's inventory unit. "
+            "Use this workflow when no package specification is involved.",
+        )
 
         form = ttk.LabelFrame(self, text="Record Loose Receipt", padding=15)
         form.pack(fill="x", pady=(0, 15))
@@ -63,6 +56,7 @@ class LooseReceiptFrame(ttk.Frame):
             "<<ComboboxSelected>>",
             self._on_product_selected,
         )
+        polish_combobox(self.product_combo)
 
         ttk.Label(form, text="Quantity:").grid(
             row=1, column=0, sticky="w", padx=5, pady=7
@@ -85,6 +79,7 @@ class LooseReceiptFrame(ttk.Frame):
         self.unit_combo.grid(
             row=2, column=1, sticky="ew", padx=5, pady=7
         )
+        polish_combobox(self.unit_combo)
 
         self.inventory_unit_label = ttk.Label(
             form,
@@ -111,6 +106,7 @@ class LooseReceiptFrame(ttk.Frame):
             buttons,
             text="Receive Stock",
             command=self.receive_stock,
+            style="Primary.TButton",
         ).pack(side="left", padx=(0, 8))
 
         ttk.Button(
@@ -153,7 +149,7 @@ class LooseReceiptFrame(ttk.Frame):
                 if inventory_unit_id is None:
                     continue
 
-                label = f"{product_id} - {product_name}"
+                label = f"{product_id} — {product_name}"
                 self.product_options[label] = {
                     "id": product_id,
                     "inventory_unit_id": inventory_unit_id,
@@ -161,7 +157,7 @@ class LooseReceiptFrame(ttk.Frame):
                 product_labels.append(label)
 
             self.unit_options = {
-                f"{unit_id} - {name} ({code}) [{unit_type}]": unit_id
+                f"{unit_id} — {name} ({code}) [{unit_type}]": unit_id
                 for unit_id, name, code, unit_type in units
             }
 

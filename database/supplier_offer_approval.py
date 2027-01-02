@@ -18,18 +18,23 @@ class SupplierOfferReview:
     review_notes: str | None = None
 
 
-def missing_evidence(evidence: SupplierOfferEvidence) -> list[str]:
-    """Return evidence fields that are missing or blank."""
-    fields = {
-        "package_evidence": evidence.package_evidence,
-        "price_evidence": evidence.price_evidence,
-        "moq_evidence": evidence.moq_evidence,
-    }
+def _text_error(value: object, maximum: int) -> bool:
+    return not isinstance(value, str) or not value.strip() or len(value) > maximum
 
+
+def missing_evidence(evidence: SupplierOfferEvidence) -> list[str]:
+    """Return evidence fields that are missing, invalid, or too long."""
+    if not isinstance(evidence, SupplierOfferEvidence):
+        return ["evidence"]
+
+    limits = {
+        "package_evidence": (evidence.package_evidence, 500),
+        "price_evidence": (evidence.price_evidence, 500),
+        "moq_evidence": (evidence.moq_evidence, 500),
+    }
     return [
-        name
-        for name, value in fields.items()
-        if value is None or not value.strip()
+        name for name, (value, maximum) in limits.items()
+        if _text_error(value, maximum)
     ]
 
 
@@ -44,20 +49,31 @@ def approval_status(evidence: SupplierOfferEvidence) -> str:
 
 def validate_review(review: SupplierOfferReview) -> list[str]:
     """Return review errors without changing database records."""
-    errors = []
+    if not isinstance(review, SupplierOfferReview):
+        return ["invalid_review"]
 
-    if review.decision not in {"APPROVED", "REJECTED", "PENDING"}:
+    if not isinstance(review.decision, str) or review.decision not in {
+        "APPROVED", "REJECTED", "PENDING"
+    }:
         return ["invalid_decision"]
 
+    errors = []
     if review.decision in {"APPROVED", "REJECTED"}:
-        if review.reviewer is None or not review.reviewer.strip():
+        if _text_error(review.reviewer, 100):
             errors.append("reviewer")
 
     if review.decision == "APPROVED":
         errors.extend(missing_evidence(review.evidence))
 
     if review.decision == "REJECTED":
-        if review.review_notes is None or not review.review_notes.strip():
+        if _text_error(review.review_notes, 1000):
+            errors.append("review_notes")
+
+    if review.review_notes is not None and (
+        not isinstance(review.review_notes, str)
+        or len(review.review_notes) > 1000
+    ):
+        if "review_notes" not in errors:
             errors.append("review_notes")
 
     return errors

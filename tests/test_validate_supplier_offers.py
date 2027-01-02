@@ -69,6 +69,31 @@ class TestValidateSupplierOffers(unittest.TestCase):
 
         run_mysql.assert_called_once()
 
+    @patch("database.validate_supplier_offers.run_mysql")
+    def test_validation_uses_current_append_only_review_history(self, run_mysql):
+        run_mysql.return_value = SimpleNamespace(
+            returncode=0, stdout="1\n", stderr=""
+        )
+
+        with patch(
+            "sys.argv",
+            [
+                "validate_supplier_offers.py",
+                "--database",
+                "inventory_migration_test",
+            ],
+        ):
+            with self.assertRaisesRegex(SystemExit, "validation failed"):
+                validate_supplier_offers.main()
+
+        statements = [call.args[1] for call in run_mysql.call_args_list]
+        self.assertEqual(len(statements), 4)
+        self.assertIn("supplier_offer_review_history", statements[1])
+        self.assertIn("h.terms_version = o.terms_version", statements[1])
+        self.assertIn("supplier_offer_review_history", statements[2])
+        self.assertIn("newer.id > h.id", statements[2])
+        self.assertNotIn("supplier_offer_reviews", "\n".join(statements))
+
 
 if __name__ == "__main__":
     unittest.main()

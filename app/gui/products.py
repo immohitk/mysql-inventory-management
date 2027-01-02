@@ -6,6 +6,8 @@ from app.services.unit_service import UnitService
 from app.services.category_service import CategoryService
 from app.services.supplier_service import SupplierService
 
+from app.gui.theme import add_page_header, polish_combobox
+
 
 class ProductFrame(ttk.Frame):
     """Display the product management screen."""
@@ -35,21 +37,21 @@ class ProductFrame(ttk.Frame):
         self.service.db.rollback()
         units = self.unit_service.list_units()
         self.unit_options = {
-            f"{name} ({code}) [{unit_type}]": unit_id
+            f"{name} ({code}) [{unit_type}] · ID {unit_id}": unit_id
             for unit_id, name, code, unit_type in units
         }
         self.unit_labels_by_id = {
-            unit_id: f"{name} ({code}) [{unit_type}]"
+            unit_id: f"{name} ({code}) [{unit_type}] · ID {unit_id}"
             for unit_id, name, code, unit_type in units
         }
 
         categories = self.category_service.get_all_categories()
-        self.category_options = {name: category_id for category_id, name, *_ in categories}
-        self.category_labels_by_id = {category_id: name for category_id, name, *_ in categories}
+        self.category_options = {f"{name} · ID {category_id}": category_id for category_id, name, *_ in categories}
+        self.category_labels_by_id = {category_id: f"{name} · ID {category_id}" for category_id, name, *_ in categories}
 
         suppliers = self.supplier_service.get_all_suppliers()
-        self.supplier_options = {name: supplier_id for supplier_id, name, *_ in suppliers}
-        self.supplier_labels_by_id = {supplier_id: name for supplier_id, name, *_ in suppliers}
+        self.supplier_options = {f"{name} · ID {supplier_id}": supplier_id for supplier_id, name, *_ in suppliers}
+        self.supplier_labels_by_id = {supplier_id: f"{name} · ID {supplier_id}" for supplier_id, name, *_ in suppliers}
 
         for widget, options in (
             (getattr(self, "inventory_unit_combo", None), self.unit_options),
@@ -73,304 +75,193 @@ class ProductFrame(ttk.Frame):
         return self.unit_options.get(self.inventory_unit_combo.get().strip())
 
     def _build_ui(self):
-        title = ttk.Label(
+        add_page_header(
             self,
-            text="Products",
-            font=("Segoe UI", 16, "bold"),
+            "Products",
+            "Maintain product identity, classification, pricing and the unit used to track inventory.",
         )
-        title.pack(anchor="w", pady=(0, 15))
 
         form_frame = ttk.LabelFrame(
             self,
             text="Product Details",
-            padding=10,
+            padding=(8, 6),
         )
-        form_frame.pack(fill="x", pady=(0, 15))
+        form_frame.pack(fill="x", pady=(0, 8))
 
-        ttk.Label(form_frame, text="SKU:").grid(
-            row=0,
-            column=0,
-            padx=(0, 10),
-            pady=5,
-            sticky="w",
-        )
-
-        self.sku_entry = ttk.Entry(form_frame, width=30)
-        self.sku_entry.grid(
-            row=0,
-            column=1,
-            padx=(0, 15),
-            pady=5,
-            sticky="ew",
+        # Compact two-column form: five rows instead of a separate full-width
+        # description row. This leaves enough vertical space for the catalogue.
+        fields = (
+            ("SKU:", "sku_entry", 0, 0, 1),
+            ("Name:", "name_entry", 0, 2, 3),
+            ("Category:", "category_combo", 1, 0, 1),
+            ("Supplier:", "supplier_combo", 1, 2, 3),
+            ("Cost Price:", "cost_price_entry", 2, 0, 1),
+            ("Selling Price:", "selling_price_entry", 2, 2, 3),
+            ("Quantity:", "quantity_entry", 3, 0, 1),
+            ("Reorder Level:", "reorder_level_entry", 3, 2, 3),
+            ("Inventory Unit:", "inventory_unit_combo", 4, 0, 1),
+            ("Description:", "description_entry", 4, 2, 3),
         )
 
-        ttk.Label(form_frame, text="Name:").grid(
-            row=0,
-            column=2,
-            padx=(0, 10),
-            pady=5,
-            sticky="w",
-        )
+        for label_text, attr_name, row, label_col, widget_col in fields:
+            ttk.Label(form_frame, text=label_text).grid(
+                row=row, column=label_col, padx=(0, 7), pady=3, sticky="w"
+            )
+            if attr_name == "category_combo":
+                widget = ttk.Combobox(
+                    form_frame, width=24, state="readonly",
+                    values=tuple(self.category_options),
+                )
+                polish_combobox(widget)
+            elif attr_name == "supplier_combo":
+                widget = ttk.Combobox(
+                    form_frame, width=24, state="readonly",
+                    values=tuple(self.supplier_options),
+                )
+                polish_combobox(widget)
+            elif attr_name == "inventory_unit_combo":
+                widget = ttk.Combobox(
+                    form_frame, width=24, state="readonly",
+                    values=tuple(self.unit_options),
+                )
+                widget.set("")
+                polish_combobox(widget)
+            else:
+                widget = ttk.Entry(form_frame, width=24)
 
-        self.name_entry = ttk.Entry(form_frame, width=30)
-        self.name_entry.grid(
-            row=0,
-            column=3,
-            padx=(0, 10),
-            pady=5,
-            sticky="ew",
-        )
-
-        ttk.Label(form_frame, text="Category:").grid(
-            row=1, column=0, padx=(0, 10), pady=5, sticky="w",
-        )
-        self.category_combo = ttk.Combobox(
-            form_frame, width=28, state="readonly",
-            values=tuple(self.category_options),
-        )
-        self.category_combo.grid(
-            row=1, column=1, padx=(0, 15), pady=5, sticky="ew",
-        )
-
-        ttk.Label(form_frame, text="Supplier:").grid(
-            row=1, column=2, padx=(0, 10), pady=5, sticky="w",
-        )
-        self.supplier_combo = ttk.Combobox(
-            form_frame, width=28, state="readonly",
-            values=tuple(self.supplier_options),
-        )
-        self.supplier_combo.grid(
-            row=1, column=3, padx=(0, 10), pady=5, sticky="ew",
-        )
-
-        ttk.Label(form_frame, text="Cost Price:").grid(
-            row=2,
-            column=0,
-            padx=(0, 10),
-            pady=5,
-            sticky="w",
-        )
-
-        self.cost_price_entry = ttk.Entry(form_frame, width=30)
-        self.cost_price_entry.grid(
-            row=2,
-            column=1,
-            padx=(0, 15),
-            pady=5,
-            sticky="ew",
-        )
-
-        ttk.Label(form_frame, text="Selling Price:").grid(
-            row=2,
-            column=2,
-            padx=(0, 10),
-            pady=5,
-            sticky="w",
-        )
-
-        self.selling_price_entry = ttk.Entry(form_frame, width=30)
-        self.selling_price_entry.grid(
-            row=2,
-            column=3,
-            padx=(0, 10),
-            pady=5,
-            sticky="ew",
-        )
-
-        ttk.Label(form_frame, text="Quantity:").grid(
-            row=3,
-            column=0,
-            padx=(0, 10),
-            pady=5,
-            sticky="w",
-        )
-
-        self.quantity_entry = ttk.Entry(form_frame, width=30)
-        self.quantity_entry.grid(
-            row=3,
-            column=1,
-            padx=(0, 15),
-            pady=5,
-            sticky="ew",
-        )
-
-        ttk.Label(form_frame, text="Reorder Level:").grid(
-            row=3,
-            column=2,
-            padx=(0, 10),
-            pady=5,
-            sticky="w",
-        )
-
-        self.reorder_level_entry = ttk.Entry(form_frame, width=30)
-        self.reorder_level_entry.grid(
-            row=3,
-            column=3,
-            padx=(0, 10),
-            pady=5,
-            sticky="ew",
-        )
-
-        ttk.Label(form_frame, text="Inventory Unit:").grid(
-            row=4,
-            column=0,
-            padx=(0, 10),
-            pady=5,
-            sticky="w",
-        )
-
-        self.inventory_unit_combo = ttk.Combobox(
-            form_frame,
-            width=28,
-            state="readonly",
-            values=tuple(self.unit_options),
-        )
-        self.inventory_unit_combo.grid(
-            row=4,
-            column=1,
-            padx=(0, 15),
-            pady=5,
-            sticky="ew",
-        )
-        self.inventory_unit_combo.set("")
-
-        ttk.Label(form_frame, text="Description:").grid(
-            row=5,
-            column=0,
-            padx=(0, 10),
-            pady=5,
-            sticky="w",
-        )
-
-        self.description_entry = ttk.Entry(form_frame, width=30)
-        self.description_entry.grid(
-            row=5,
-            column=1,
-            columnspan=3,
-            padx=(0, 10),
-            pady=5,
-            sticky="ew",
-        )
+            setattr(self, attr_name, widget)
+            widget.grid(
+                row=row, column=widget_col, padx=(0, 12 if widget_col == 1 else 4),
+                pady=3, sticky="ew",
+            )
 
         button_frame = ttk.Frame(form_frame)
         button_frame.grid(
-            row=6,
-            column=0,
-            columnspan=4,
-            pady=(10, 0),
-            sticky="w",
+            row=5, column=0, columnspan=4, pady=(5, 0), sticky="w"
         )
 
         ttk.Button(
-            button_frame,
-            text="Add",
-            command=self.add_product,
+            button_frame, text="Add Product", command=self.add_product,
+            style="Primary.TButton",
         ).pack(side="left", padx=(0, 5))
-
         ttk.Button(
-            button_frame,
-            text="Edit",
-            command=self.edit_product,
+            button_frame, text="Edit", command=self.edit_product,
+        ).pack(side="left", padx=5)
+        ttk.Button(
+            button_frame, text="Delete", command=self.delete_product,
+        ).pack(side="left", padx=5)
+        ttk.Button(
+            button_frame, text="Refresh", command=self.refresh_products,
         ).pack(side="left", padx=5)
 
-        ttk.Button(
-            button_frame,
-            text="Delete",
-            command=self.delete_product,
-        ).pack(side="left", padx=5)
-
-        ttk.Button(
-            button_frame,
-            text="Refresh",
-            command=self.refresh_products,
-        ).pack(side="left", padx=5)
-
-        form_frame.columnconfigure(1, weight=1)
-        form_frame.columnconfigure(3, weight=1)
+        form_frame.columnconfigure(1, weight=1, uniform="product_fields")
+        form_frame.columnconfigure(3, weight=1, uniform="product_fields")
 
         table_frame = ttk.LabelFrame(
             self,
             text="Products",
-            padding=10,
+            padding=(7, 6),
         )
         table_frame.pack(fill="both", expand=True)
 
         columns = (
-            "id",
-            "sku",
-            "name",
-            "category_id",
-            "supplier_id",
-            "cost_price",
-            "selling_price",
-            "quantity",
-            "reorder_level",
-            "inventory_unit",
+            "id", "sku", "name", "category", "supplier",
+            "cost_price", "selling_price", "quantity",
+            "reorder_level", "inventory_unit",
         )
-
         self.tree = ttk.Treeview(
             table_frame,
             columns=columns,
             show="headings",
+            height=10,
         )
-
-        self.tree.bind(
-            "<<TreeviewSelect>>",
-            self.on_product_select,
-        )
+        self.tree.bind("<<TreeviewSelect>>", self.on_product_select)
 
         headings = {
             "id": "ID",
             "sku": "SKU",
-            "name": "Name",
-            "category_id": "Category",
-            "supplier_id": "Supplier",
+            "name": "Product",
+            "category": "Category",
+            "supplier": "Supplier",
             "cost_price": "Cost Price",
             "selling_price": "Selling Price",
             "quantity": "Quantity",
             "reorder_level": "Reorder Level",
             "inventory_unit": "Inventory Unit",
         }
-
         for column, heading in headings.items():
-            self.tree.heading(column, text=heading)
+            self.tree.heading(column, text=heading, anchor="center")
 
-        self.tree.column("id", width=60, anchor="center")
-        self.tree.column("sku", width=100, anchor="center")
-        self.tree.column("name", width=180, anchor="center")
-        self.tree.column("category_id", width=100, anchor="center")
-        self.tree.column("supplier_id", width=100, anchor="center")
-        self.tree.column("cost_price", width=100, anchor="center")
-        self.tree.column("selling_price", width=110, anchor="center")
-        self.tree.column("quantity", width=80, anchor="center")
-        self.tree.column("reorder_level", width=100, anchor="center")
-        self.tree.column("inventory_unit", width=180, anchor="center")
-
-        horizontal_scrollbar = ttk.Scrollbar(
-            table_frame,
-            orient="horizontal",
-            command=self.tree.xview,
-        )
+        # Column widths are recalculated from the actual table viewport so
+        # every field remains visible without horizontal scrolling.
+        self._product_column_weights = {
+            "id": 5, "sku": 8, "name": 14, "category": 14,
+            "supplier": 20, "cost_price": 7, "selling_price": 8,
+            "quantity": 6, "reorder_level": 7, "inventory_unit": 11,
+        }
+        self._product_column_minwidths = {
+            "id": 42, "sku": 68, "name": 110, "category": 125,
+            "supplier": 175, "cost_price": 72, "selling_price": 78,
+            "quantity": 65, "reorder_level": 75, "inventory_unit": 125,
+        }
+        for column in columns:
+            self.tree.column(
+                column,
+                width=self._product_column_minwidths[column],
+                minwidth=self._product_column_minwidths[column],
+                anchor="center",
+                stretch=True,
+            )
 
         vertical_scrollbar = ttk.Scrollbar(
-            table_frame,
-            orient="vertical",
-            command=self.tree.yview,
+            table_frame, orient="vertical", command=self.tree.yview
         )
-
-        self.tree.configure(
-            xscrollcommand=horizontal_scrollbar.set,
-            yscrollcommand=vertical_scrollbar.set,
-        )
-
+        self.tree.configure(yscrollcommand=vertical_scrollbar.set)
         self.tree.grid(row=0, column=0, sticky="nsew")
         vertical_scrollbar.grid(row=0, column=1, sticky="ns")
-        horizontal_scrollbar.grid(row=1, column=0, sticky="ew")
-
         table_frame.rowconfigure(0, weight=1)
         table_frame.columnconfigure(0, weight=1)
 
+        self.tree.bind("<Configure>", self._resize_product_columns, add="+")
+        self.after_idle(self._resize_product_columns)
+
         self.refresh_products()
+
+    def _resize_product_columns(self, event=None):
+        """Fit all catalogue columns into the current table viewport."""
+        if not hasattr(self, "tree"):
+            return
+        available = self.tree.winfo_width() - 18
+        if available <= 2:
+            return
+        weights = self._product_column_weights
+        minimums = self._product_column_minwidths
+        min_total = sum(minimums.values())
+        if available >= min_total:
+            widths = {
+                key: max(minimums[key], int(available * weight / sum(weights.values())))
+                for key, weight in weights.items()
+            }
+            overflow = sum(widths.values()) - available
+            if overflow > 0:
+                for key in ("name", "category", "supplier", "inventory_unit"):
+                    room = widths[key] - minimums[key]
+                    take = min(room, overflow)
+                    widths[key] -= take
+                    overflow -= take
+                    if overflow <= 0:
+                        break
+            else:
+                widths["name"] += (available - sum(widths.values())) // 2
+                widths["supplier"] += available - sum(widths.values())
+        else:
+            scale = available / max(min_total, 1)
+            widths = {
+                key: max(36, int(minimums[key] * scale))
+                for key in weights
+            }
+        for key, width in widths.items():
+            self.tree.column(key, width=width, minwidth=36, anchor="center", stretch=False)
 
     def add_product(self):
         """Add a new product."""
@@ -433,14 +324,14 @@ class ProductFrame(ttk.Frame):
                     product[0],
                     product[3],
                     product[4],
-                    self.category_labels_by_id.get(product[1], "Unknown category"),
-                    self.supplier_labels_by_id.get(product[2], "Unknown supplier"),
+                    self.category_labels_by_id.get(product[1], "Unknown category").split(" · ID ", 1)[0].split(" — ", 1)[-1],
+                    self.supplier_labels_by_id.get(product[2], "Unknown supplier").split(" · ID ", 1)[0].split(" — ", 1)[-1],
                     product[6],
                     product[7],
                     product[8],
                     product[9],
                     (
-                        self.unit_labels_by_id.get(product[10], "Unassigned")
+                        self.unit_labels_by_id.get(product[10], "Unassigned").split(" · ID ", 1)[0].split(" [", 1)[0]
                         if product[10] is not None else "Unassigned"
                     ),
                 ),

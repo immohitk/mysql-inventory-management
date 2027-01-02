@@ -26,6 +26,7 @@ def make_frame():
     """Build a PurchaseFrame instance without creating a Tk window."""
     frame = PurchaseFrame.__new__(PurchaseFrame)
     frame.items = []
+    frame.editing_item_index = None
     frame.suppliers = [(7, "Supplier A"), (8, "Supplier B")]
     frame.offers = [sample_offer()]
     frame.service = MagicMock()
@@ -247,6 +248,190 @@ def test_review_package_quantity_uses_selected_offer_package_specification():
     )
     frame.quantity_var.set.assert_called_once_with("4")
 
+
+def test_review_package_quantity_prefills_existing_quantity_while_editing():
+    frame = make_frame()
+    frame.items = [{"quantity": 5}]
+    frame.editing_item_index = 0
+    frame._show_package_quantity_dialog.return_value = 6
+
+    frame.review_package_quantity()
+
+    frame._show_package_quantity_dialog.assert_called_once_with(
+        11,
+        31,
+        "Carton of 6",
+        Decimal("2.0000"),
+        Decimal("24.50"),
+        initial_quantity=5,
+    )
+    frame.quantity_var.set.assert_called_once_with("6")
+
+
+def test_edit_selected_item_loads_the_unsaved_line_into_the_editor():
+    frame = make_frame()
+    frame.items = [{
+        "product_id": 11,
+        "supplier_offer_id": 91,
+        "package_specification_id": 31,
+        "quantity": 3,
+        "unit_cost": Decimal("24.50"),
+        "subtotal": Decimal("73.50"),
+        "invoice_line_amount": Decimal("75.00"),
+    }]
+    frame.items_tree.selection.return_value = ("line-1",)
+    frame.items_tree.index.return_value = 0
+    frame.add_item_button = MagicMock()
+    frame.cancel_item_edit_button = MagicMock()
+
+    frame.edit_selected_item()
+
+    assert frame.editing_item_index == 0
+    frame.product_combo.current.assert_called_once_with(0)
+    frame.unit_cost_var.set.assert_called_once_with("24.50")
+    frame.quantity_var.set.assert_called_once_with("3")
+    frame.invoice_line_amount_var.set.assert_called_once_with("75.00")
+    frame.add_item_button.configure.assert_called_once_with(text="Update Item")
+    frame.cancel_item_edit_button.configure.assert_called_once_with(state="normal")
+
+
+def test_edit_selected_item_requires_a_selected_line():
+    frame = make_frame()
+    frame.items_tree.selection.return_value = ()
+
+    with patch("app.gui.purchases.messagebox.showwarning") as showwarning:
+        frame.edit_selected_item()
+
+    showwarning.assert_called_once_with(
+        "No Item Selected",
+        "Please select an item to edit.",
+    )
+
+
+def test_edit_selected_item_preserves_line_when_offer_is_no_longer_eligible():
+    frame = make_frame()
+    existing_line = {
+        "product_id": 11,
+        "supplier_offer_id": 999,
+        "quantity": 3,
+        "unit_cost": Decimal("24.50"),
+        "invoice_line_amount": Decimal("75.00"),
+    }
+    frame.items = [existing_line]
+    frame.items_tree.selection.return_value = ("line-1",)
+    frame.items_tree.index.return_value = 0
+
+    with patch("app.gui.purchases.messagebox.showerror") as showerror:
+        frame.edit_selected_item()
+
+    assert frame.items == [existing_line]
+    assert frame.editing_item_index is None
+    showerror.assert_called_once_with(
+        "Supplier Offer Unavailable",
+        "The line's supplier offer is not in the currently loaded approved-offer list. "
+        "The unsaved line has been preserved.",
+    )
+
+
+def test_update_item_replaces_existing_line_without_adding_a_duplicate():
+    frame = make_frame()
+    original_line = {
+        "product_id": 11,
+        "supplier_offer_id": 91,
+        "package_specification_id": 31,
+        "quantity": 2,
+        "unit_cost": Decimal("24.50"),
+        "subtotal": Decimal("49.00"),
+        "invoice_line_amount": Decimal("50.00"),
+    }
+    frame.items = [original_line]
+    frame.editing_item_index = 0
+    frame.items_tree.get_children.return_value = ("line-1",)
+    frame.invoice_financials = {
+        "lines": [{"taxes": []}],
+        "supplied_invoice_total": Decimal("50.00"),
+    }
+    frame.quantity_var.get.return_value = "3"
+    frame.invoice_line_amount_var.get.return_value = "75.00"
+    frame.add_item_button = MagicMock()
+    frame.cancel_item_edit_button = MagicMock()
+
+    frame.add_item()
+
+    assert len(frame.items) == 1
+    assert frame.items[0]["quantity"] == 3
+    assert frame.items[0]["invoice_line_amount"] == Decimal("75.00")
+    assert frame.items[0] is not original_line
+    frame.items_tree.item.assert_called_once_with(
+        "line-1",
+        values=(11, "SKU-11 - Product A (Carton of 6)", 3, "₹24.50", "₹75.00"),
+    )
+    frame.items_tree.insert.assert_not_called()
+    assert frame.invoice_financials["lines"] == [{"taxes": []}]
+    assert "supplied_invoice_total" not in frame.invoice_financials
+    assert frame.editing_item_index is None
+    frame.add_item_button.configure.assert_called_once_with(text="Add Item")
+
+
+def test_rejected_line_edit_preserves_original_line_and_invoice_adjustments():
+    frame = make_frame()
+    original_line = {
+        "product_id": 11,
+        "supplier_offer_id": 91,
+        "package_specification_id": 31,
+        "quantity": 2,
+        "unit_cost": Decimal("24.50"),
+        "subtotal": Decimal("49.00"),
+        "invoice_line_amount": Decimal("50.00"),
+    }
+    original_financials = {
+        "lines": [{"taxes": [{"name": "GST", "amount": Decimal("10.00")}]}],
+        "supplied_invoice_total": Decimal("60.00"),
+    }
+    frame.items = [original_line]
+    frame.editing_item_index = 0
+    frame.items_tree.get_children.return_value = ("line-1",)
+    frame.invoice_financials = original_financials
+    frame.quantity_var.get.return_value = "3"
+    frame.invoice_line_amount_var.get.return_value = "5.00"
+    frame.service.prepare_invoice_review.side_effect = ValueError(
+        "Invoice adjustments exceed the updated line amount."
+    )
+
+    with patch("app.gui.purchases.messagebox.showerror") as showerror:
+        frame.add_item()
+
+    assert frame.items == [original_line]
+    assert frame.items[0] is original_line
+    assert frame.invoice_financials is original_financials
+    frame.items_tree.item.assert_not_called()
+    frame.items_tree.insert.assert_not_called()
+    assert frame.editing_item_index == 0
+    showerror.assert_called_once_with(
+        "Invalid Item",
+        "Invoice adjustments exceed the updated line amount.",
+    )
+
+
+def test_cancel_item_edit_leaves_original_purchase_line_unchanged():
+    frame = make_frame()
+    original_line = {"product_id": 11, "quantity": 3}
+    frame.items = [original_line]
+    frame.editing_item_index = 0
+    frame.add_item_button = MagicMock()
+    frame.cancel_item_edit_button = MagicMock()
+
+    frame.cancel_item_edit()
+
+    assert frame.items == [original_line]
+    assert frame.editing_item_index is None
+    frame.add_item_button.configure.assert_called_once_with(text="Add Item")
+    frame.cancel_item_edit_button.configure.assert_called_once_with(state="disabled")
+    frame.product_combo.set.assert_called_once_with("Select Offer")
+    frame.quantity_var.set.assert_called_once_with("")
+    frame.unit_cost_var.set.assert_called_once_with("")
+    frame.invoice_line_amount_var.set.assert_called_once_with("")
+
 def test_add_item_without_supplier_does_not_add_line_or_lock_supplier():
     frame = make_frame()
     frame._get_selected_supplier_id = MagicMock(
@@ -371,3 +556,42 @@ def test_save_purchase_passes_invoice_financials_to_service():
     )
     frame._reset_form.assert_called_once()
     frame._load_purchase_history.assert_called_once()
+
+
+def test_save_purchase_is_blocked_until_line_edit_is_finished():
+    frame = make_frame()
+    frame.items = [{"product_id": 11}]
+    frame.editing_item_index = 0
+    frame._get_selected_supplier_id = MagicMock(return_value=7)
+
+    with patch("app.gui.purchases.messagebox.showerror") as showerror:
+        frame.save_purchase()
+
+    frame.service.save_purchase.assert_not_called()
+    showerror.assert_called_once_with(
+        "Purchase Error",
+        "Finish updating or cancel the selected item before saving the purchase.",
+    )
+
+
+def test_save_purchase_failure_preserves_unsaved_lines_and_invoice_financials():
+    frame = make_frame()
+    existing_line = {"product_id": 11, "invoice_line_amount": Decimal("75.00")}
+    existing_financials = {
+        "header_charges": [{"name": "Freight", "type": "freight", "amount": Decimal("5.00")}]
+    }
+    frame.items = [existing_line]
+    frame.invoice_financials = existing_financials
+    frame._get_selected_supplier_id = MagicMock(return_value=7)
+    frame.service.save_purchase.side_effect = RuntimeError("database unavailable")
+    frame._reset_form = MagicMock()
+    frame._load_purchase_history = MagicMock()
+
+    with patch("app.gui.purchases.messagebox.showerror") as showerror:
+        frame.save_purchase()
+
+    assert frame.items == [existing_line]
+    assert frame.invoice_financials is existing_financials
+    frame._reset_form.assert_not_called()
+    frame._load_purchase_history.assert_not_called()
+    showerror.assert_called_once_with("Database Error", "database unavailable")

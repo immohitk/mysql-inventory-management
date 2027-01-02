@@ -24,25 +24,38 @@ def main():
         "missing_review": """
             SELECT COUNT(*)
             FROM supplier_offers AS o
-            LEFT JOIN supplier_offer_reviews AS r
-                ON r.supplier_offer_id = o.id
-            WHERE r.supplier_offer_id IS NULL
+            WHERE NOT EXISTS (
+                SELECT 1
+                FROM supplier_offer_review_history AS h
+                WHERE h.supplier_offer_id = o.id
+                  AND h.terms_version = o.terms_version
+            )
         """,
         "unapproved_or_incomplete": """
             SELECT COUNT(*)
             FROM supplier_offers AS o
-            JOIN supplier_offer_reviews AS r
-                ON r.supplier_offer_id = o.id
-            WHERE r.review_status <> 'APPROVED'
-               OR r.package_evidence IS NULL
-               OR TRIM(r.package_evidence) = ''
-               OR r.price_evidence IS NULL
-               OR TRIM(r.price_evidence) = ''
-               OR r.moq_evidence IS NULL
-               OR TRIM(r.moq_evidence) = ''
-               OR r.reviewer IS NULL
-               OR TRIM(r.reviewer) = ''
-               OR r.reviewed_at IS NULL
+            JOIN supplier_offer_review_history AS h
+              ON h.supplier_offer_id = o.id
+             AND h.terms_version = o.terms_version
+            WHERE NOT EXISTS (
+                SELECT 1
+                FROM supplier_offer_review_history AS newer
+                WHERE newer.supplier_offer_id = h.supplier_offer_id
+                  AND newer.terms_version = h.terms_version
+                  AND newer.id > h.id
+            )
+              AND (
+                   h.review_status <> 'APPROVED'
+                OR h.package_evidence IS NULL
+                OR TRIM(h.package_evidence) = ''
+                OR h.price_evidence IS NULL
+                OR TRIM(h.price_evidence) = ''
+                OR h.moq_evidence IS NULL
+                OR TRIM(h.moq_evidence) = ''
+                OR h.reviewer IS NULL
+                OR TRIM(h.reviewer) = ''
+                OR h.reviewed_at IS NULL
+              )
         """,
         "invalid_price_or_moq": """
             SELECT COUNT(*)
@@ -82,7 +95,6 @@ def main():
         )
 
     print("PASSED: all supplier offers have complete approved reviews.")
-
 
 
 if __name__ == "__main__":

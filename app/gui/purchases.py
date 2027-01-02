@@ -8,6 +8,8 @@ from app.db.connection import DatabaseConnection
 from app.db.purchase_repository import PurchaseRepository
 from app.services.purchase_service import PurchaseService
 
+from app.gui.theme import add_page_header, polish_combobox
+
 
 class PurchaseFrame(ttk.Frame):
     """GUI for creating purchases and updating stock."""
@@ -24,6 +26,7 @@ class PurchaseFrame(ttk.Frame):
         self.suppliers = []
         self.offers = []
         self.items = []
+        self.editing_item_index = None
         self.invoice_financials = {}
         self.invoice_review = None
         self.on_purchase_saved = on_purchase_saved
@@ -35,12 +38,11 @@ class PurchaseFrame(ttk.Frame):
     def _build_ui(self):
         """Build the purchase form and item list."""
 
-        title = ttk.Label(
+        add_page_header(
             self,
-            text="Purchases",
-            font=("Arial", 16, "bold"),
+            "Purchases",
+            "Build a purchase from a supplier's currently approved offers, then review its invoice before saving.",
         )
-        title.pack(pady=10)
 
         form = ttk.Frame(self)
         form.pack(
@@ -77,6 +79,7 @@ class PurchaseFrame(ttk.Frame):
             pady=5,
             sticky="w",
         )
+        polish_combobox(self.supplier_combo)
 
         self.supplier_combo.bind(
             "<<ComboboxSelected>>",
@@ -111,6 +114,7 @@ class PurchaseFrame(ttk.Frame):
             pady=5,
             sticky="w",
         )
+        polish_combobox(self.product_combo)
 
         self.product_combo.bind(
             "<<ComboboxSelected>>",
@@ -223,14 +227,26 @@ class PurchaseFrame(ttk.Frame):
             pady=5,
         )
 
-        ttk.Button(
+        self.add_item_button = ttk.Button(
             button_frame,
             text="Add Item",
             command=self.add_item,
-        ).pack(
-            side="left",
-            padx=5,
         )
+        self.add_item_button.pack(side="left", padx=5)
+
+        self.cancel_item_edit_button = ttk.Button(
+            button_frame,
+            text="Cancel Edit",
+            command=self.cancel_item_edit,
+            state="disabled",
+        )
+        self.cancel_item_edit_button.pack(side="left", padx=5)
+
+        ttk.Button(
+            button_frame,
+            text="Edit Selected Item",
+            command=self.edit_selected_item,
+        ).pack(side="left", padx=5)
 
         ttk.Button(
             button_frame,
@@ -352,7 +368,7 @@ class PurchaseFrame(ttk.Frame):
         self.total_label = ttk.Label(
             self,
             text="Total: ₹0.00",
-            font=("Arial", 12, "bold"),
+            font=("Segoe UI Semibold", 12),
         )
         self.total_label.pack(anchor="e", padx=10, pady=2)
         self.review_label = ttk.Label(
@@ -366,12 +382,13 @@ class PurchaseFrame(ttk.Frame):
             self,
             text="Save Purchase",
             command=self.save_purchase,
+            style="Primary.TButton",
         ).pack(pady=5)
 
         history_title = ttk.Label(
             self,
             text="Purchase History",
-            font=("Arial", 12, "bold"),
+            font=("Segoe UI Semibold", 12),
         )
         history_title.pack(
             anchor="w",
@@ -496,7 +513,7 @@ class PurchaseFrame(ttk.Frame):
         cursor.close()
 
         supplier_values = [
-            f"{supplier_id} - {name}"
+            f"{supplier_id} — {name}"
             for supplier_id, name in self.suppliers
         ]
 
@@ -547,8 +564,9 @@ class PurchaseFrame(ttk.Frame):
 
         offer_values = [
             (
-                f"{product_name} [{sku}] — {package_name} | "
-                f"₹{Decimal(str(purchase_price)):.2f} / package "
+                f"Offer #{offer_id} · Product #{product_id} · "
+                f"{product_name} [{sku}] · Package #{package_specification_id} "
+                f"— {package_name} | ₹{Decimal(str(purchase_price)):.2f} / package "
                 f"| MOQ {minimum_order_quantity}"
             )
             for (
@@ -659,7 +677,7 @@ class PurchaseFrame(ttk.Frame):
         title = ttk.Label(
             popup,
             text=f"Purchase Details - #{purchase_id}",
-            font=("Arial", 14, "bold"),
+            font=("Segoe UI Semibold", 14),
         )
         title.pack(pady=10)
 
@@ -846,6 +864,7 @@ class PurchaseFrame(ttk.Frame):
         package_name,
         minimum_order_quantity,
         unit_cost,
+        initial_quantity=None,
     ):
         """Review the saved package definition and confirm ordered packages."""
         snapshot = self.service.package_contents.get_package_snapshot_data(
@@ -892,7 +911,7 @@ class PurchaseFrame(ttk.Frame):
                     if snapshot.get("package_form_name") else ""
                 )
             ),
-            font=("Arial", 12, "bold"),
+            font=("Segoe UI Semibold", 12),
         ).pack(anchor="w", padx=12, pady=(12, 4))
         ttk.Label(
             popup,
@@ -945,7 +964,9 @@ class PurchaseFrame(ttk.Frame):
             )
 
         minimum_text = format(Decimal(str(minimum_order_quantity)).normalize(), "f")
-        quantity_var = tk.StringVar()
+        quantity_var = tk.StringVar(
+            value="" if initial_quantity is None else str(initial_quantity)
+        )
         quantity_frame = ttk.Frame(popup)
         quantity_frame.pack(fill="x", padx=12, pady=(8, 4))
         ttk.Label(
@@ -1120,13 +1141,21 @@ class PurchaseFrame(ttk.Frame):
         """Open the package review dialog for the selected supplier offer."""
         try:
             offer = self._get_selected_offer()
-            quantity = self._show_package_quantity_dialog(
+            dialog_args = (
                 offer[2],
                 offer[3],
                 offer[12],
                 offer[4],
                 Decimal(str(offer[5])),
             )
+            editing_index = getattr(self, "editing_item_index", None)
+            if editing_index is None:
+                quantity = self._show_package_quantity_dialog(*dialog_args)
+            else:
+                quantity = self._show_package_quantity_dialog(
+                    *dialog_args,
+                    initial_quantity=self.items[editing_index]["quantity"],
+                )
             if quantity is not None:
                 self.quantity_var.set(str(quantity))
         except (ValueError, TypeError) as error:
@@ -1135,7 +1164,7 @@ class PurchaseFrame(ttk.Frame):
             messagebox.showerror("Package Definition Error", str(error))
 
     def add_item(self):
-        """Add the selected product to the current purchase."""
+        """Add a new purchase line or update the line currently being edited."""
 
         try:
             # A purchase must have a supplier before any item can be added.
@@ -1217,10 +1246,37 @@ class PurchaseFrame(ttk.Frame):
                 "invoice_line_amount": invoice_line_amount,
             }
 
-            self.items.append(item)
-            if "lines" in self.invoice_financials:
-                self.invoice_financials["lines"].append({})
-            self.invoice_financials.pop("supplied_invoice_total", None)
+            editing_index = getattr(self, "editing_item_index", None)
+            row_ids = self.items_tree.get_children() if editing_index is not None else ()
+            if editing_index is not None and editing_index >= len(row_ids):
+                raise ValueError(
+                    "The selected purchase row is no longer available."
+                )
+
+            candidate_items = list(self.items)
+            candidate_financials = copy.deepcopy(self.invoice_financials)
+            if editing_index is None:
+                candidate_items.append(item)
+                if "lines" in candidate_financials:
+                    candidate_financials["lines"].append({})
+            else:
+                if not 0 <= editing_index < len(candidate_items):
+                    raise ValueError(
+                        "The purchase line being edited is no longer available."
+                    )
+                candidate_items[editing_index] = item
+
+            candidate_financials.pop("supplied_invoice_total", None)
+            prepared_review = self.service.prepare_invoice_review(
+                candidate_items,
+                invoice_financials=candidate_financials,
+            )
+
+            # Validate the candidate invoice before changing the unsaved draft.
+            # A rejected edit therefore leaves both the line and its adjustments
+            # exactly as they were before the user attempted the update.
+            self.items = candidate_items
+            self.invoice_financials = candidate_financials
 
             # A purchase belongs to one supplier.
             # Lock the supplier after the first item is added
@@ -1230,26 +1286,20 @@ class PurchaseFrame(ttk.Frame):
                 state="disabled"
             )
 
-            self.items_tree.insert(
-                "",
-                "end",
-                values=(
-                    product_id,
-                    f"{sku} - {name} ({package_name})",
-                    quantity,
-                    f"₹{unit_cost:.2f}",
-                    f"₹{invoice_line_amount:.2f}",
-                ),
+            row_values = (
+                product_id,
+                f"{sku} - {name} ({package_name})",
+                quantity,
+                f"₹{unit_cost:.2f}",
+                f"₹{invoice_line_amount:.2f}",
             )
+            if editing_index is None:
+                self.items_tree.insert("", "end", values=row_values)
+            else:
+                self.items_tree.item(row_ids[editing_index], values=row_values)
 
-            self._refresh_invoice_review()
-
-            self.product_combo.set(
-                "Select Product"
-            )
-            self.quantity_var.set("")
-            self.unit_cost_var.set("")
-            self.invoice_line_amount_var.set("")
+            self._refresh_invoice_review(prepared_review=prepared_review)
+            self.cancel_item_edit()
 
         except (ValueError, TypeError) as error:
             messagebox.showerror(
@@ -1261,6 +1311,68 @@ class PurchaseFrame(ttk.Frame):
                 "Package Definition Error",
                 str(error),
             )
+
+    def edit_selected_item(self):
+        """Load one unsaved purchase line into the editor."""
+        selected_items = self.items_tree.selection()
+        if not selected_items:
+            messagebox.showwarning(
+                "No Item Selected",
+                "Please select an item to edit.",
+            )
+            return
+
+        selected_item = selected_items[0]
+        selected_index = self.items_tree.index(selected_item)
+        if not 0 <= selected_index < len(self.items):
+            messagebox.showerror(
+                "Purchase Line Error",
+                "The selected purchase line is no longer available.",
+            )
+            return
+
+        item = self.items[selected_index]
+        offer_index = next(
+            (
+                index
+                for index, offer in enumerate(self.offers)
+                if offer[0] == item["supplier_offer_id"]
+            ),
+            None,
+        )
+        if offer_index is None:
+            messagebox.showerror(
+                "Supplier Offer Unavailable",
+                "The line's supplier offer is not in the currently loaded approved-offer list. "
+                "The unsaved line has been preserved.",
+            )
+            return
+
+        self.editing_item_index = selected_index
+        self.product_combo.current(offer_index)
+        self.unit_cost_var.set(f"{Decimal(str(item['unit_cost'])):.2f}")
+        self.quantity_var.set(str(item["quantity"]))
+        self.invoice_line_amount_var.set(
+            f"{Decimal(str(item['invoice_line_amount'])):.2f}"
+        )
+        self.add_item_button.configure(text="Update Item")
+        self.cancel_item_edit_button.configure(state="normal")
+
+    def cancel_item_edit(self):
+        """Leave edit mode without changing the saved-in-draft line."""
+        self.editing_item_index = None
+        if hasattr(self, "add_item_button"):
+            self.add_item_button.configure(text="Add Item")
+        if hasattr(self, "cancel_item_edit_button"):
+            self.cancel_item_edit_button.configure(state="disabled")
+        if hasattr(self, "product_combo"):
+            self.product_combo.set("Select Offer")
+        if hasattr(self, "quantity_var"):
+            self.quantity_var.set("")
+        if hasattr(self, "unit_cost_var"):
+            self.unit_cost_var.set("")
+        if hasattr(self, "invoice_line_amount_var"):
+            self.invoice_line_amount_var.set("")
 
     def delete_selected_item(self):
         """Remove the selected item from the current purchase."""
@@ -1279,6 +1391,15 @@ class PurchaseFrame(ttk.Frame):
             selected_item
         )
 
+        editing_index = getattr(self, "editing_item_index", None)
+        if editing_index == selected_index:
+            self.cancel_item_edit()
+        elif (
+            editing_index is not None
+            and editing_index > selected_index
+        ):
+            self.editing_item_index -= 1
+
         del self.items[selected_index]
         if "lines" in self.invoice_financials and selected_index < len(self.invoice_financials["lines"]):
             del self.invoice_financials["lines"][selected_index]
@@ -1293,7 +1414,7 @@ class PurchaseFrame(ttk.Frame):
                 state="readonly"
             )
 
-    def _refresh_invoice_review(self):
+    def _refresh_invoice_review(self, prepared_review=None):
         """Recalculate and display the current invoice breakdown."""
         if not self.items:
             self.invoice_review = None
@@ -1303,7 +1424,7 @@ class PurchaseFrame(ttk.Frame):
             )
             return None
 
-        review = self.service.prepare_invoice_review(
+        review = prepared_review or self.service.prepare_invoice_review(
             self.items, invoice_financials=self.invoice_financials
         )
         summary = review["summary"]
@@ -1535,6 +1656,11 @@ class PurchaseFrame(ttk.Frame):
         """Save the current purchase."""
 
         try:
+            if getattr(self, "editing_item_index", None) is not None:
+                raise ValueError(
+                    "Finish updating or cancel the selected item before saving the purchase."
+                )
+
             supplier_id = (
                 self._get_selected_supplier_id()
             )
@@ -1577,6 +1703,8 @@ class PurchaseFrame(ttk.Frame):
     def _reset_form(self):
         """Reset the purchase form after a successful save."""
 
+        if getattr(self, "editing_item_index", None) is not None:
+            self.cancel_item_edit()
         self.items.clear()
         self.invoice_financials = {}
         self.invoice_review = None
